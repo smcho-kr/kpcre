@@ -7,7 +7,7 @@ and semantics are as close as possible to those of the Perl 5 language.
 
                        Written by Philip Hazel
      Original API code Copyright (c) 1997-2012 University of Cambridge
-         New API code Copyright (c) 2016 University of Cambridge
+          New API code Copyright (c) 2018-2021 University of Cambridge
 
 -----------------------------------------------------------------------------
 Redistribution and use in source and binary forms, with or without
@@ -38,16 +38,14 @@ POSSIBILITY OF SUCH DAMAGE.
 -----------------------------------------------------------------------------
 */
 
+
 /* This module contains internal functions for comparing and finding the length
 of strings. These are used instead of strcmp() etc because the standard
 functions work only on 8-bit data. */
 
 
-#ifdef HAVE_CONFIG_H
-#include "config.h"
-#endif
-
 #include "pcre2_internal.h"
+
 
 
 /*************************************************
@@ -65,14 +63,16 @@ Returns:      0, 1, or -1
 int
 PRIV(strcmp)(PCRE2_SPTR str1, PCRE2_SPTR str2)
 {
-PCRE2_UCHAR c1, c2;
-while (*str1 != '\0' || *str2 != '\0')
+  PCRE2_UCHAR c1, c2;
+  while (*str1 != '\0' || *str2 != '\0')
   {
-  c1 = *str1++;
-  c2 = *str2++;
-  if (c1 != c2) return ((c1 > c2) << 1) - 1;
+    c1 = *str1++;
+    c2 = *str2++;
+    if (c1 != c2)
+      return ((c1 > c2) << 1) - 1;
   }
-return 0;
+
+  return 0;
 }
 
 
@@ -93,14 +93,16 @@ Returns:      0, 1, or -1
 int
 PRIV(strcmp_c8)(PCRE2_SPTR str1, const char *str2)
 {
-PCRE2_UCHAR c1, c2;
-while (*str1 != '\0' || *str2 != '\0')
+  PCRE2_UCHAR c1, c2;
+  while (*str1 != '\0' || *str2 != '\0')
   {
-  c1 = *str1++;
-  c2 = *str2++;
-  if (c1 != c2) return ((c1 > c2) << 1) - 1;
+    c1 = *str1++;
+    c2 = *str2++;
+    if (c1 != c2)
+      return ((c1 > c2) << 1) - 1;
   }
-return 0;
+
+  return 0;
 }
 
 
@@ -120,14 +122,16 @@ Returns:      0, 1, or -1
 int
 PRIV(strncmp)(PCRE2_SPTR str1, PCRE2_SPTR str2, size_t len)
 {
-PCRE2_UCHAR c1, c2;
-for (; len > 0; len--)
+  PCRE2_UCHAR c1, c2;
+  for (; len > 0; len--)
   {
-  c1 = *str1++;
-  c2 = *str2++;
-  if (c1 != c2) return ((c1 > c2) << 1) - 1;
+    c1 = *str1++;
+    c2 = *str2++;
+    if (c1 != c2)
+      return ((c1 > c2) << 1) - 1;
   }
-return 0;
+
+  return 0;
 }
 
 
@@ -149,14 +153,16 @@ Returns:      0, 1, or -1
 int
 PRIV(strncmp_c8)(PCRE2_SPTR str1, const char *str2, size_t len)
 {
-PCRE2_UCHAR c1, c2;
-for (; len > 0; len--)
+  PCRE2_UCHAR c1, c2;
+  for (; len > 0; len--)
   {
-  c1 = *str1++;
-  c2 = *str2++;
-  if (c1 != c2) return ((c1 > c2) << 1) - 1;
+    c1 = *str1++;
+    c2 = *str2++;
+    if (c1 != c2)
+      return ((c1 > c2) << 1) - 1;
   }
-return 0;
+
+  return 0;
 }
 
 
@@ -172,9 +178,10 @@ Returns:     the length
 PCRE2_SIZE
 PRIV(strlen)(PCRE2_SPTR str)
 {
-PCRE2_SIZE c = 0;
-while (*str++ != 0) c++;
-return c;
+  PCRE2_SIZE c = 0;
+  while (*str++ != 0)
+    c++;
+  return c;
 }
 
 
@@ -192,10 +199,11 @@ Returns:   the number of code units used (excluding trailing zero)
 PCRE2_SIZE
 PRIV(strcpy_c8)(PCRE2_UCHAR *str1, const char *str2)
 {
-PCRE2_UCHAR *t = str1;
-while (*str2 != 0) *t++ = *str2++;
-*t = 0;
-return t - str1;
+  PCRE2_UCHAR *t = str1;
+  while (*str2 != 0)
+    *t++ = *str2++;
+  *t = 0;
+  return t - str1;
 }
 
 /* End of pcre2_string_utils.c */

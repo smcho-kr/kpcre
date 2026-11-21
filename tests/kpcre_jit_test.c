@@ -49,6 +49,43 @@ out:
 	return result;
 }
 
+static int test_updated_engine(void)
+{
+	const PCRE2_UCHAR pattern[] = "(?<=a{1,3})\\p{Greek}";
+	const PCRE2_UCHAR subject[] = "aa\xce\xb1";
+	PCRE2_UCHAR version[64];
+	pcre2_match_data *data;
+	pcre2_code *code;
+	PCRE2_SIZE offset, *ovector;
+	int error, rc = -EINVAL;
+
+	if (pcre2_config(PCRE2_CONFIG_VERSION, version) < 0 ||
+	    strncmp(version, "10.50-DEV ", 10))
+		return -EINVAL;
+	code = pcre2_compile((PCRE2_SPTR)"[", 1, 0, &error, &offset, NULL);
+	if (code || error != PCRE2_ERROR_MISSING_SQUARE_BRACKET) {
+		pcre2_code_free(code);
+		return -EINVAL;
+	}
+	code = pcre2_compile(pattern, PCRE2_ZERO_TERMINATED, PCRE2_UTF | PCRE2_UCP,
+			     &error, &offset, NULL);
+	if (!code)
+		return -EINVAL;
+	data = pcre2_match_data_create_from_pattern(code, NULL);
+	if (!data || pcre2_jit_compile(code, PCRE2_JIT_COMPLETE))
+		goto out;
+	ovector = pcre2_get_ovector_pointer(data);
+	if (pcre2_match(code, subject, 4, 0, PCRE2_NO_JIT, data, NULL) == 1 &&
+	    ovector[0] == 2 && ovector[1] == 4 &&
+	    pcre2_jit_match(code, subject, 4, 0, 0, data, NULL) == 1 &&
+	    ovector[0] == 2 && ovector[1] == 4)
+		rc = 0;
+out:
+	pcre2_match_data_free(data);
+	pcre2_code_free(code);
+	return rc;
+}
+
 static int test_textsearch(const char *engine)
 {
 	const char pattern[] = "/^ab+c$/";
@@ -72,8 +109,10 @@ out:
 
 static int __init kpcre_jit_test_init(void)
 {
-	int i, error;
+	int i, error = test_updated_engine();
 
+	if (error)
+		return error;
 	for (i = 0; i < 32; i++) {
 		error = test_jit();
 		if (!error)

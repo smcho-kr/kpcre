@@ -30,216 +30,111 @@ MODULE_LICENSE("Dual BSD/GPL");
 MODULE_AUTHOR("Seongmyun Cho <highsky@gmail.com>");
 MODULE_DESCRIPTION("PCRE2 library");
 
-#define MACHINE_STACK_SIZE 32768
-#define TEMP_MAX 1000
-
-#define GROUPINFO_DEFAULT_SIZE 256
-#define NAMED_GROUP_LIST_SIZE  20
-#define PARSED_PATTERN_DEFAULT_SIZE 1024
-#define COMPILE_WORK_SIZE (2048*LINK_SIZE)	/* Size in code units */
-#define C32_WORK_SIZE \
-  ((COMPILE_WORK_SIZE * sizeof(PCRE2_UCHAR))/sizeof(uint32_t))
-
-// sizeof(unsigned char)*MACHINE_STACK_SIZE
-struct kmem_cache *local_space_cache = NULL;
-char *local_space_cache_str = NULL;
-// sizeof(PCRE2_SIZE)*TEMP_MAX
-struct kmem_cache *local_offsets_cache = NULL;
-char *local_offsets_cache_str = NULL;
-// sizeof(int)*TEMP_MAX
-struct kmem_cache *local_workspace_cache = NULL;
-char *local_workspace_cache_str = NULL;
-
-// sizeof(uint32_t)*GROUPINFO_DEFAULT_SIZE
-struct kmem_cache *stack_groupinfo_cache = NULL;
-char *stack_groupinfo_cache_str = NULL;
-// sizeof(uint32_t)*PARSED_PATTERN_DEFAULT_SIZE
-struct kmem_cache *stack_parsed_pattern_cache = NULL;
-char *stack_parsed_pattern_cache_str = NULL;
-// sizeof(named_group)*NAMED_GROUP_LIST_SIZE
-struct kmem_cache *named_groups_cache = NULL;
-char *named_groups_cache_str = NULL;
-// sizeof(uint32_t)*C32_WORK_SIZE
-struct kmem_cache *c16workspace_cache = NULL;
-char *c16workspace_cache_str = NULL;
-
 static int __init pcre2_init(void)
 {
-	pr_debug("libpcre2 init\n");
-
-	local_space_cache_str = kasprintf(GFP_KERNEL, \
-			"local_space_cache_%p", pcre2_init);
-	if (local_space_cache_str == NULL)
-		goto out_of_memory;
-
-	local_offsets_cache_str = kasprintf(GFP_KERNEL, \
-			"local_offsets_cache_%p", pcre2_init);
-	if (local_offsets_cache_str == NULL)
-		goto out_of_memory;
-
-	local_workspace_cache_str = kasprintf(GFP_KERNEL, \
-			"local_workspace_cache_%p", pcre2_init);
-	if (local_workspace_cache_str == NULL)
-		goto out_of_memory;
-
-	stack_groupinfo_cache_str = kasprintf(GFP_KERNEL, \
-			"stack_groupinfo_cache_%p", pcre2_init);
-	if (stack_groupinfo_cache_str == NULL)
-		goto out_of_memory;
-
-	stack_parsed_pattern_cache_str = kasprintf(GFP_KERNEL, \
-			"stack_parsed_pattern_cache_%p", pcre2_init);
-	if (stack_parsed_pattern_cache_str == NULL)
-		goto out_of_memory;
-
-	named_groups_cache_str = kasprintf(GFP_KERNEL, \
-			"named_groups_cache_%p", pcre2_init);
-	if (named_groups_cache_str == NULL)
-		goto out_of_memory;
-
-	c16workspace_cache_str = kasprintf(GFP_KERNEL, \
-			"c16workspace_cache_%p", pcre2_init);
-
-	if (c16workspace_cache_str == NULL)
-		goto out_of_memory;
-
-	local_space_cache = kmem_cache_create(local_space_cache_str,
-					      MACHINE_STACK_SIZE, 0, 0, NULL);
-	if (local_space_cache == NULL)
-		goto out_of_memory;
-
-	local_offsets_cache = kmem_cache_create(local_offsets_cache_str,
-						sizeof(PCRE2_SIZE) * TEMP_MAX, 0, 0, NULL);
-	if (local_offsets_cache == NULL)
-		goto out_of_memory;
-
-	local_workspace_cache = kmem_cache_create(local_workspace_cache_str,
-						  sizeof(int) * TEMP_MAX, 0, 0, NULL);
-	if (local_workspace_cache == NULL)
-		goto out_of_memory;
-
-	stack_groupinfo_cache = kmem_cache_create(stack_groupinfo_cache_str,
-					       sizeof(uint32_t) *
-						   GROUPINFO_DEFAULT_SIZE, 0, 0, NULL);
-	if (stack_groupinfo_cache == NULL)
-		goto out_of_memory;
-
-	stack_parsed_pattern_cache = kmem_cache_create(stack_parsed_pattern_cache_str,
-					       sizeof(uint32_t) *
-						   PARSED_PATTERN_DEFAULT_SIZE, 0, 0, NULL);
-	if (stack_parsed_pattern_cache == NULL)
-		goto out_of_memory;
-
-	named_groups_cache = kmem_cache_create(named_groups_cache_str,
-					       sizeof(named_group) *
-					       NAMED_GROUP_LIST_SIZE, 0, 0, NULL);
-	if (named_groups_cache == NULL)
-		goto out_of_memory;
-
-	c16workspace_cache = kmem_cache_create(c16workspace_cache_str,
-					       sizeof(uint32_t) * C32_WORK_SIZE, 0, 0, NULL);
-	if (c16workspace_cache == NULL)
-		goto out_of_memory;
-
 #if defined(SUPPORT_JIT) && defined(KPCRE_KERNEL_EXEC)
 	kpcre_jit_exec_init();
 #endif
 	return 0;
-
- out_of_memory:
-
-	if (local_space_cache)
-		kmem_cache_destroy(local_space_cache);
-
-	if (local_offsets_cache)
-		kmem_cache_destroy(local_offsets_cache);
-
-	if (local_workspace_cache)
-		kmem_cache_destroy(local_workspace_cache);
-
-	if (stack_groupinfo_cache)
-		kmem_cache_destroy(stack_groupinfo_cache);
-
-	if (stack_parsed_pattern_cache)
-		kmem_cache_destroy(stack_parsed_pattern_cache);
-
-	if (named_groups_cache)
-		kmem_cache_destroy(named_groups_cache);
-
-	if (c16workspace_cache)
-		kmem_cache_destroy(c16workspace_cache);
-
-	if (local_space_cache_str)
-		kfree(local_space_cache_str);
-
-	if (local_offsets_cache_str)
-		kfree(local_offsets_cache_str);
-
-	if (local_workspace_cache_str)
-		kfree(local_workspace_cache_str);
-
-	if (stack_groupinfo_cache_str)
-		kfree(stack_groupinfo_cache_str);
-
-	if (stack_parsed_pattern_cache_str)
-		kfree(stack_parsed_pattern_cache_str);
-
-	if (named_groups_cache_str)
-		kfree(named_groups_cache_str);
-
-	if (c16workspace_cache_str)
-		kfree(c16workspace_cache_str);
-
-	return -ENOMEM;
-
 }
 
-static void __exit pcre2_exit(void)
-{
-	pr_debug("libpcre2 exit\n");
-
-	if (local_space_cache)
-		kmem_cache_destroy(local_space_cache);
-
-	if (local_offsets_cache)
-		kmem_cache_destroy(local_offsets_cache);
-
-	if (local_workspace_cache)
-		kmem_cache_destroy(local_workspace_cache);
-
-	if (stack_groupinfo_cache)
-		kmem_cache_destroy(stack_groupinfo_cache);
-
-	if (stack_parsed_pattern_cache)
-		kmem_cache_destroy(stack_parsed_pattern_cache);
-
-	if (named_groups_cache)
-		kmem_cache_destroy(named_groups_cache);
-
-	if (c16workspace_cache)
-		kmem_cache_destroy(c16workspace_cache);
-
-	if (local_space_cache_str)
-		kfree(local_space_cache_str);
-
-	if (local_offsets_cache_str)
-		kfree(local_offsets_cache_str);
-
-	if (local_workspace_cache_str)
-		kfree(local_workspace_cache_str);
-
-	if (stack_groupinfo_cache_str)
-		kfree(stack_groupinfo_cache_str);
-
-	if (stack_parsed_pattern_cache_str)
-		kfree(stack_parsed_pattern_cache_str);
-
-	if (named_groups_cache_str)
-		kfree(named_groups_cache_str);
-
-	if (c16workspace_cache_str)
-		kfree(c16workspace_cache_str);
-}
+static void __exit pcre2_exit(void) {}
 
 module_init(pcre2_init);
 module_exit(pcre2_exit);
+
+EXPORT_SYMBOL(pcre2_callout_enumerate);
+EXPORT_SYMBOL(pcre2_code_copy);
+EXPORT_SYMBOL(pcre2_code_copy_with_tables);
+EXPORT_SYMBOL(pcre2_code_free);
+EXPORT_SYMBOL(pcre2_compile);
+EXPORT_SYMBOL(pcre2_compile_context_copy);
+EXPORT_SYMBOL(pcre2_compile_context_create);
+EXPORT_SYMBOL(pcre2_compile_context_free);
+EXPORT_SYMBOL(pcre2_config);
+EXPORT_SYMBOL(pcre2_convert_context_copy);
+EXPORT_SYMBOL(pcre2_convert_context_create);
+EXPORT_SYMBOL(pcre2_convert_context_free);
+EXPORT_SYMBOL(pcre2_converted_pattern_free);
+EXPORT_SYMBOL(pcre2_dfa_match);
+EXPORT_SYMBOL(pcre2_general_context_copy);
+EXPORT_SYMBOL(pcre2_general_context_create);
+EXPORT_SYMBOL(pcre2_general_context_free);
+EXPORT_SYMBOL(pcre2_get_bsr);
+EXPORT_SYMBOL(pcre2_get_depth_limit);
+EXPORT_SYMBOL(pcre2_get_error_message);
+EXPORT_SYMBOL(pcre2_get_heap_limit);
+EXPORT_SYMBOL(pcre2_get_mark);
+EXPORT_SYMBOL(pcre2_get_match_data_heapframes_size);
+EXPORT_SYMBOL(pcre2_get_match_data_size);
+EXPORT_SYMBOL(pcre2_get_match_limit);
+EXPORT_SYMBOL(pcre2_get_max_pattern_length);
+EXPORT_SYMBOL(pcre2_get_newline);
+EXPORT_SYMBOL(pcre2_get_offset_limit);
+EXPORT_SYMBOL(pcre2_get_ovector_count);
+EXPORT_SYMBOL(pcre2_get_ovector_pointer);
+EXPORT_SYMBOL(pcre2_get_parens_nest_limit);
+EXPORT_SYMBOL(pcre2_get_startchar);
+EXPORT_SYMBOL(pcre2_get_subject);
+EXPORT_SYMBOL(pcre2_jit_compile);
+EXPORT_SYMBOL(pcre2_jit_free_unused_memory);
+EXPORT_SYMBOL(pcre2_jit_match);
+EXPORT_SYMBOL(pcre2_jit_stack_assign);
+EXPORT_SYMBOL(pcre2_jit_stack_create);
+EXPORT_SYMBOL(pcre2_jit_stack_free);
+EXPORT_SYMBOL(pcre2_maketables);
+EXPORT_SYMBOL(pcre2_maketables_free);
+EXPORT_SYMBOL(pcre2_match);
+EXPORT_SYMBOL(pcre2_match_context_copy);
+EXPORT_SYMBOL(pcre2_match_context_create);
+EXPORT_SYMBOL(pcre2_match_context_free);
+EXPORT_SYMBOL(pcre2_match_data_create);
+EXPORT_SYMBOL(pcre2_match_data_create_from_pattern);
+EXPORT_SYMBOL(pcre2_match_data_free);
+EXPORT_SYMBOL(pcre2_next_match);
+EXPORT_SYMBOL(pcre2_pattern_convert);
+EXPORT_SYMBOL(pcre2_pattern_info);
+EXPORT_SYMBOL(pcre2_serialize_decode);
+EXPORT_SYMBOL(pcre2_serialize_encode);
+EXPORT_SYMBOL(pcre2_serialize_free);
+EXPORT_SYMBOL(pcre2_serialize_get_number_of_codes);
+EXPORT_SYMBOL(pcre2_set_bsr);
+EXPORT_SYMBOL(pcre2_set_callout);
+EXPORT_SYMBOL(pcre2_set_character_tables);
+EXPORT_SYMBOL(pcre2_set_compile_extra_options);
+EXPORT_SYMBOL(pcre2_set_compile_recursion_guard);
+EXPORT_SYMBOL(pcre2_set_depth_limit);
+EXPORT_SYMBOL(pcre2_set_glob_escape);
+EXPORT_SYMBOL(pcre2_set_glob_separator);
+EXPORT_SYMBOL(pcre2_set_heap_limit);
+EXPORT_SYMBOL(pcre2_set_match_limit);
+EXPORT_SYMBOL(pcre2_set_max_pattern_compiled_length);
+EXPORT_SYMBOL(pcre2_set_max_pattern_length);
+EXPORT_SYMBOL(pcre2_set_max_varlookbehind);
+EXPORT_SYMBOL(pcre2_set_newline);
+EXPORT_SYMBOL(pcre2_set_offset_limit);
+EXPORT_SYMBOL(pcre2_set_optimize);
+EXPORT_SYMBOL(pcre2_set_parens_nest_limit);
+EXPORT_SYMBOL(pcre2_set_recursion_limit);
+EXPORT_SYMBOL(pcre2_set_recursion_memory_management);
+EXPORT_SYMBOL(pcre2_set_substitute_callout);
+EXPORT_SYMBOL(pcre2_set_substitute_case_callout);
+EXPORT_SYMBOL(pcre2_substitute);
+EXPORT_SYMBOL(pcre2_substring_copy_byname);
+EXPORT_SYMBOL(pcre2_substring_copy_bynumber);
+EXPORT_SYMBOL(pcre2_substring_free);
+EXPORT_SYMBOL(pcre2_substring_get_byname);
+EXPORT_SYMBOL(pcre2_substring_get_bynumber);
+EXPORT_SYMBOL(pcre2_substring_length_byname);
+EXPORT_SYMBOL(pcre2_substring_length_bynumber);
+EXPORT_SYMBOL(pcre2_substring_list_free);
+EXPORT_SYMBOL(pcre2_substring_list_get);
+EXPORT_SYMBOL(pcre2_substring_nametable_scan);
+EXPORT_SYMBOL(pcre2_substring_number_from_name);
+#if PCRE2_CODE_UNIT_WIDTH == 8
+#include "pcre2posix.h"
+EXPORT_SYMBOL(pcre2_regcomp);
+EXPORT_SYMBOL(pcre2_regexec);
+EXPORT_SYMBOL(pcre2_regerror);
+EXPORT_SYMBOL(pcre2_regfree);
+#endif

@@ -4,14 +4,11 @@ endif
 
 $(info CODE_WIDTH is $(CODE_WIDTH))
 
-SUBDIRS = \
-libc \
-pcre2 \
-ts_pcre \
-ts_regex
+SUBDIRS = libc pcre2
 
+# Netfilter/textsearch and the POSIX API operate on byte strings.
 ifeq ($(CODE_WIDTH),8)
-SUBDIRS += xt_ids nft_regex
+SUBDIRS += ts_pcre ts_regex xt_ids nft_regex
 endif
 
 all: modules

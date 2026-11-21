@@ -7,10 +7,17 @@ Keywords: Netfilter iptables PCRE REGEX Linux Kernel Module
 The PCRE library is a set of functions that implement regular expression pattern matching using the same syntax and semantics as Perl 5.
 PCRE has its own native API, as well as a set of wrapper functions that correspond to the POSIX regular expression API. 
 
-This is a PCRE2 library ported to linux kernel.
-It is a full-fledged PCRE kernel module which supports JIT(Just-in-time) compilation.
+This port bundles PCRE2 **10.50-DEV** at commit
+`0705b4a358eca084a1e6159efa29cbf6d3aea095` and its SLJIT dependency at
+`23d64b71b8f5fa51d774a01459770f7e1b68d371`.
+[PCRE2 source snapshot](https://github.com/PCRE2Project/pcre2/tree/0705b4a358eca084a1e6159efa29cbf6d3aea095)
 
-Original sources: ftp://ftp.csx.cam.ac.uk/pub/software/programming/pcre
+The default 8-bit build includes the POSIX wrapper and all packet matching
+modules. `make CODE_WIDTH=16 modules` and `make CODE_WIDTH=32 modules` build
+the corresponding native PCRE2 library and its libc dependency. Rebuild
+dependent modules when upgrading from 10.23. The POSIX header now maps
+`regcomp`, `regexec`, `regerror`, and `regfree` to the upstream
+`pcre2_reg*` symbols. Its `regex_t` layout has also changed.
 
 ### PCRE text search engine (ts_pcre.ko)
 
@@ -187,14 +194,13 @@ updates.
 
 This path requires `CONFIG_X86_64=y`, `CONFIG_KPROBES=y`, permission to use Kprobes
 under the kernel's lockdown policy, and IBT/CFI disabled in the kernel configuration.
-The bundled SLJIT predates IBT/CFI support. Unsupported configurations or missing
-helpers reject JIT compilation; `ts_regex` and non-JIT matching remain available.
-Module signing requirements still apply. Kernels before 5.8 retain the old allocator.
-Rebuild all modules from a clean tree (`make clean` followed by `make modules`)
-after updating: the match-data layout now uses a flexible array, which also
-avoids UBSAN bounds warnings and changes module symbol version checksums.
+The port enables kernel JIT on x86. Immediately before calling generated code,
+it checks `irq_fpu_usable()` and brackets execution with `kernel_fpu_begin()`
+and `kernel_fpu_end()`. JIT callouts run within this section and must be
+atomic-safe. The interpreter uses the kernel allocator for its match frames.
+Module signing requirements still apply.
 
-Runtime checks on `7.0.0-38-generic` (x86-64) covered three complete module
-load/unload cycles and 96 test iterations without UBSAN reports or kernel faults.
-This does not establish compatibility with other kernels or measure throughput
-under production traffic.
+Rebuild from a clean tree after an upgrade. Build the test modules with
+`make -C tests modules`, run the allocator and FPU checks with
+`make -C tests check`, and load `kpcre_jit_test.ko` after the library and both
+text-search modules in a disposable x86-64 VM.

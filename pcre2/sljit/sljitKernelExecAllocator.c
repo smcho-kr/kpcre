@@ -32,7 +32,7 @@ static void *jit_lookup_helper(const char *name)
 
 void kpcre_jit_exec_init(void)
 {
-	/* This SLJIT predates the IBT/CFI landing pads required by those kernels. */
+	/* The kernel JIT calling convention has only been validated without IBT/CFI. */
 	if (!IS_ENABLED(CONFIG_X86_64) || !IS_ENABLED(CONFIG_KPROBES) ||
 	    IS_ENABLED(CONFIG_X86_KERNEL_IBT) || IS_ENABLED(CONFIG_CFI_CLANG) ||
 	    IS_ENABLED(CONFIG_CFI)) {
