@@ -1,6 +1,6 @@
 # Restoring PCRE JIT Execution on Distribution Kernels
 
-Recorded: 2026-10-20. Validated kernel: `7.0.0-38-generic`, x86-64.
+Historical implementation notes for the PCRE2 10.23 port (2026-10-20). Validated kernel: `7.0.0-38-generic`, x86-64.
 
 ## Outcome and scope
 
@@ -19,7 +19,7 @@ in an isolated VM; no project module was loaded into the host kernel.
 ## Problem and root cause
 
 The original kernel allocator in
-[`sljitExecAllocator.c`](../pcre2/sljit/sljitExecAllocator.c) used:
+`sljitExecAllocator.c` used:
 
 ```c
 __vmalloc(size, GFP_ATOMIC | __GFP_HIGHMEM, PAGE_KERNEL_EXEC);
@@ -68,7 +68,7 @@ sources. Vendor kernels can differ and must be checked separately.
 kernel builds targeting Linux 5.8 or later.
 [`sljitLir.c`](../pcre2/sljit/sljitLir.c) then includes the new
 [`sljitKernelExecAllocator.c`](../pcre2/sljit/sljitKernelExecAllocator.c).
-The earlier allocator remains selected for older kernels.
+The 10.23 port selected its earlier allocator for older kernels.
 
 During library initialization, [`main.c`](../pcre2/main.c) calls
 `kpcre_jit_exec_init()`. Initialization requires:

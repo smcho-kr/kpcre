@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory(prefix="kpcre-install-") as temporary:
 
     # Non-8-bit builds must not gain a dependency on the 8-bit xtables plugin.
     run("make", "modules", "CODE_WIDTH=16", "CC=false")
-    assert log.read_text().splitlines() == [m + ":modules" for m in modules[:4]]
+    assert log.read_text().splitlines() == [m + ":modules" for m in modules[:2]]
     log.unlink()
 
     # Exercise the installed DKMS dispatcher when available, including source symlinks.

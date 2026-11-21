@@ -50,51 +50,37 @@ MODULE_DESCRIPTION("REGEX text search engine");
 
 static pcre2_code *parse_regex;
 
-#define NS 1
 struct ts_regex {
 	u8 *pattern;
 	unsigned int patlen;
 	PCRE2_UCHAR	*regex_str;
 	PCRE2_UCHAR	*op_str;
 	regex_t re;
-	regmatch_t subs[NS];
+	spinlock_t match_lock;
 	int copts, eopts;
 };
 
 static unsigned int regex_find(struct ts_config *conf, struct ts_state *state)
 {
 	struct ts_regex *regex = ts_config_priv(conf);
-	unsigned int text_len, consumed = state->offset;
-	int rc;
+	unsigned int consumed = state->offset;
 	const u8 *text;
-	unsigned int slen;
+	unsigned int text_len;
 
-	pr_debug("%s: finding |%s| at offset %u", __func__, regex->pattern, consumed);
+	while ((text_len = conf->get_next_block(consumed, &text, conf, state))) {
+		unsigned int length = strnlen(text, text_len);
+		regmatch_t match = { .rm_eo = length };
+		int rc;
 
-	/* POSIX regex functions deal with only null-terminated strings.   */
-	/* They can't properly handle patterns with null character inside. */
-	for (;;) {
-
-		text_len = conf->get_next_block(consumed, &text, conf, state);
-		slen = strlen(text);
-
-		pr_debug("next block size: %u(%u)", text_len, slen);
-
-		if (unlikely(text_len == 0))
-			break;
-
-		rc = regexec(&regex->re, (char *) text, NS, regex->subs, regex->eopts);
-
-		if (unlikely(rc == 0)) {
-			consumed += regex->subs[0].rm_so;
-			pr_debug("%s: matched |%s| at offset %u", __func__, regex->pattern, consumed);
-			return consumed;
-		}
-
-		while (!text[slen])
-			slen++;
-
-		consumed += min(slen, text_len) ;
+		/* regexec reuses the compiled pattern's mutable match data. */
+		spin_lock_bh(&regex->match_lock);
+		rc = regexec(&regex->re, text, 1, &match, regex->eopts | REG_STARTEND);
+		spin_unlock_bh(&regex->match_lock);
+		if (!rc)
+			return consumed + match.rm_so;
+		while (length < text_len && !text[length])
+			length++;
+		consumed += length;
 	}
 
 	return UINT_MAX;
@@ -126,6 +112,7 @@ pattern_parse(const char *pattern, PCRE2_UCHAR ** pcre, PCRE2_UCHAR ** op_str)
     if (rc < 0) {
         pr_debug("%s: pcre2_substring_get_bynumber(pcre) failed",
              __func__);
+        pcre2_match_data_free(match_data);
         return -EINVAL;
     }
 
@@ -136,6 +123,7 @@ pattern_parse(const char *pattern, PCRE2_UCHAR ** pcre, PCRE2_UCHAR ** op_str)
             pr_debug
                 ("%s: pcre2_substring_get_bynumber(opts) failed",
                  __func__);
+            pcre2_match_data_free(match_data);
             return -EINVAL;
         }
     }
@@ -219,11 +207,11 @@ static struct ts_config *regex_init(const void *pattern, unsigned int len,
 				    gfp_t gfp_mask, int flags)
 {
 	struct ts_config *conf = ERR_PTR(-EINVAL);
-	struct ts_regex regex;
+	struct ts_regex regex = {}, *priv;
 	size_t priv_size = sizeof(struct ts_regex);
 	int rc;
 
-	pr_debug("%s: |%s|", __func__, (char *)pattern);
+	pr_debug("%s: pattern length %u", __func__, len);
 
 	regex.copts = REG_EXTENDED;
 	regex.eopts = 0;
@@ -237,7 +225,7 @@ static struct ts_config *regex_init(const void *pattern, unsigned int len,
 
 	memcpy(regex.pattern, pattern, len);
 
-    rc = pattern_parse((char *)pattern, &regex.regex_str, &regex.op_str);
+    rc = pattern_parse((char *)regex.pattern, &regex.regex_str, &regex.op_str);
     if (rc < 0) {
 		pr_debug("%s: %s", __func__, "err_pattern_parse");
         goto err_pattern_parse;
@@ -258,13 +246,18 @@ static struct ts_config *regex_init(const void *pattern, unsigned int len,
 	}
 
 	conf->flags = flags;
-	memcpy(ts_config_priv(conf), &regex, priv_size);
+	priv = ts_config_priv(conf);
+	memcpy(priv, &regex, priv_size);
+	spin_lock_init(&priv->match_lock);
 
 	return conf;
 
  err_alloc_conf:
+	regfree(&regex.re);
  err_regcomp:
  err_pattern_parse:
+	pcre2_substring_free(regex.op_str);
+	pcre2_substring_free(regex.regex_str);
  err_pattern:
 	free(regex.pattern);
 

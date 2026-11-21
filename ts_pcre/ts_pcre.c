@@ -51,7 +51,7 @@ MODULE_DESCRIPTION("PCRE text search engine");
 
 static pcre2_code *parse_regex;
 
-static bool jit_enable __read_mostly = true;
+static bool jit_enable __read_mostly = IS_ENABLED(CONFIG_X86);
 module_param_named(jit, jit_enable, bool, 0444);
 MODULE_PARM_DESC(jit, " enable JIT(just in time) compilation.");
 
@@ -93,7 +93,7 @@ static unsigned int pcre_find(struct ts_config *conf, struct ts_state *state)
 	pcre = ts_config_priv(conf);
 	consumed = state->offset;
 
-	preempt_disable();
+	local_bh_disable();
 
 	_match_data = __get_cpu_var(match_data);
 	_match_context = __get_cpu_var(match_context);
@@ -147,7 +147,7 @@ static unsigned int pcre_find(struct ts_config *conf, struct ts_state *state)
 	match = UINT_MAX;
 
 found:
-	preempt_enable();
+	local_bh_enable();
 	return match;
 }
 
@@ -177,6 +177,7 @@ pattern_parse(const char *pattern, PCRE2_UCHAR ** pcre, PCRE2_UCHAR ** op_str)
 	if (rc < 0) {
 		pr_debug("%s: pcre2_substring_get_bynumber(pcre) failed",
 			 __func__);
+		pcre2_match_data_free(match_data);
 		return -EINVAL;
 	}
 
@@ -187,6 +188,7 @@ pattern_parse(const char *pattern, PCRE2_UCHAR ** pcre, PCRE2_UCHAR ** op_str)
 			pr_debug
 			    ("%s: pcre2_substring_get_bynumber(opts) failed",
 			     __func__);
+			pcre2_match_data_free(match_data);
 			return -EINVAL;
 		}
 	}
@@ -255,12 +257,12 @@ static struct ts_config *pcre_init(const void *pattern, unsigned int len,
 				   gfp_t gfp_mask, int flags)
 {
 	struct ts_config *conf = ERR_PTR(-EINVAL);
-	struct ts_pcre pcre;
+	struct ts_pcre pcre = {};
 	PCRE2_SIZE erroffset;
 	int errorcode, rc;
 	size_t priv_size = sizeof(struct ts_pcre);
 
-	pr_debug("%s: |%s|", __func__, (char *)pattern);
+	pr_debug("%s: pattern length %u", __func__, len);
 
 	pcre.patlen = len;
 	pcre.pattern = calloc(len + 1, sizeof(u8));
@@ -272,7 +274,7 @@ static struct ts_config *pcre_init(const void *pattern, unsigned int len,
 
 	memcpy(pcre.pattern, pattern, len);
 
-	rc = pattern_parse((char *)pattern, &pcre.pcre_str, &pcre.op_str);
+	rc = pattern_parse((char *)pcre.pattern, &pcre.pcre_str, &pcre.op_str);
 	if (rc < 0) {
 		pr_debug("%s: %s", __func__, "err_pattern_parse");
 		goto err_pattern_parse;
@@ -315,6 +317,8 @@ static struct ts_config *pcre_init(const void *pattern, unsigned int len,
 
  err_pcre_compile:
  err_pattern_parse:
+	pcre2_substring_free(pcre.op_str);
+	pcre2_substring_free(pcre.pcre_str);
  err_pattern:
 	free(pcre.pattern);
 
@@ -367,67 +371,63 @@ static struct ts_ops pcre_ops = {
 	.list = LIST_HEAD_INIT(pcre_ops.list)
 };
 
+static void free_cpu_state(void)
+{
+	int cpu;
+
+	for_each_possible_cpu(cpu) {
+		pcre2_jit_stack_free(per_cpu(jit_stack, cpu));
+		pcre2_match_context_free(per_cpu(match_context, cpu));
+		pcre2_match_data_free(per_cpu(match_data, cpu));
+	}
+}
+
 static int __init ts_pcre_init(void)
 {
 	PCRE2_SIZE erroffset;
-	int errorcode;
-	int i;
+	int errorcode, cpu, rc = -ENOMEM;
 
 	if (jit_stack_start > jit_stack_max)
 		jit_stack_max = jit_stack_start;
 
-	pr_debug("%s j: %u s: %u m: %u", \
-			__func__, jit_enable, jit_stack_start, jit_stack_max);
-
-	parse_regex = pcre2_compile(PARSE_REGEX,
-				    PCRE2_ZERO_TERMINATED, 0, &errorcode,
-				    &erroffset, NULL);
-
+	parse_regex = pcre2_compile(PARSE_REGEX, PCRE2_ZERO_TERMINATED, 0,
+				    &errorcode, &erroffset, NULL);
 	if (!parse_regex)
-		goto err_compile;
+		return -ENOMEM;
 
-    for_each_online_cpu(i) {
+	for_each_possible_cpu(cpu) {
+		pcre2_match_data *data = pcre2_match_data_create(OVECTOR_SIZE, NULL);
+		pcre2_match_context *context = pcre2_match_context_create(NULL);
 
-		pcre2_match_data *_match_data = pcre2_match_data_create(OVECTOR_SIZE, NULL);
-		pcre2_match_context *_match_context = pcre2_match_context_create(NULL);
+		per_cpu(match_data, cpu) = data;
+		per_cpu(match_context, cpu) = context;
+		if (!data || !context)
+			goto fail;
+		if (jit_enable) {
+			pcre2_jit_stack *stack = pcre2_jit_stack_create(jit_stack_start,
+								       jit_stack_max, NULL);
+			if (!stack)
+				goto fail;
+			per_cpu(jit_stack, cpu) = stack;
+			pcre2_jit_stack_assign(context, NULL, stack);
+		}
+	}
 
-		pcre2_jit_stack *_jit_stack = pcre2_jit_stack_create(jit_stack_start, jit_stack_max, NULL);
-
-		pcre2_jit_stack_assign(_match_context, NULL, _jit_stack);
-
-		per_cpu(match_data, i) = _match_data;
-		per_cpu(match_context, i) = _match_context;
-		per_cpu(jit_stack, i) = _jit_stack;
-
-    }   
-
-	return textsearch_register(&pcre_ops);
-
-err_compile:
-	return -ENOMEM;
+	rc = textsearch_register(&pcre_ops);
+	if (!rc)
+		return 0;
+fail:
+	free_cpu_state();
+	pcre2_code_free(parse_regex);
+	return rc;
 }
 
 static void __exit ts_pcre_exit(void)
 {
-	int i;
-	pr_debug("%s", __func__);
-
-    for_each_online_cpu(i) {
-		pcre2_match_data *_match_data = per_cpu(match_data, i);
-		pcre2_match_context *_match_context = per_cpu(match_context, i);
-		pcre2_jit_stack *_jit_stack = per_cpu(jit_stack, i);
-
-		pcre2_match_data_free(_match_data);
-		pcre2_match_context_free(_match_context);
-		pcre2_jit_stack_free(_jit_stack);
-    }   
-
-	if (parse_regex)
-		pcre2_code_free(parse_regex);
-
-	pcre2_jit_free_unused_memory(NULL);
-
 	textsearch_unregister(&pcre_ops);
+	free_cpu_state();
+	pcre2_code_free(parse_regex);
+	pcre2_jit_free_unused_memory(NULL);
 }
 
 module_init(ts_pcre_init);

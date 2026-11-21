@@ -31,7 +31,7 @@ creating, listing, saving, and restoring rules containing this expression.
   reassembly or application decoding; signatures spanning more than N observed
   payloads, gaps, or unsupported overlap/reordering patterns can evade a rule.
 - Matching is binary-safe, including embedded NUL payload bytes. Patterns are
-  byte-oriented PCRE2 10.23 expressions from kpcre. Use inline modifiers such
+  byte-oriented PCRE2 10.50-DEV expressions from kpcre. Use inline modifiers such
   as `(?i)` for case-insensitive matching. UTF mode is rejected. The frontend
   passes pattern bytes to the kernel without Unicode matching semantics.
 - Non-linear skb memory is copied with `skb_copy_bits()` into a bounded buffer.
