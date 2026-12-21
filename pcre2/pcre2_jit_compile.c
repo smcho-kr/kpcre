@@ -799,7 +799,7 @@ the start pointers when the end of the capturing group has not yet reached. */
       }                                                                \
       else if (ptr - 2 > start && ptr[-2] >= 0x80 && ptr[-2] < 0xc0)   \
       {                                                                \
-        c = c << 6 | (ptr[-2] - 0x80);                                 \
+        c |= (ptr[-2] - 0x80) << 6;                                    \
                                                                        \
         if (ptr[-3] >= 0xe0 && ptr[-3] <= 0xef)                        \
         {                                                              \
@@ -813,7 +813,7 @@ the start pointers when the end of the capturing group has not yet reached. */
         }                                                              \
         else if (ptr - 3 > start && ptr[-3] >= 0x80 && ptr[-3] < 0xc0) \
         {                                                              \
-          c = c << 6 | (ptr[-3] - 0x80);                               \
+          c |= (ptr[-3] - 0x80) << 12;                                 \
                                                                        \
           if (ptr[-4] >= 0xf0 && ptr[-4] <= 0xf4)                      \
           {                                                            \
@@ -1190,8 +1190,7 @@ ref_update_local_size(compiler_common *common, PCRE2_SPTR cc, sljit_s32 current_
   if (*cc >= OP_CRSTAR && *cc <= OP_CRPOSRANGE)
   {
     locals_size += 2 * SSIZE_OF(sw);
-    if (*cc >= OP_CRPOSRANGE &&
-        GET2(cc, 1 + IMM2_SIZE + 1) != GET2(cc, 1 + IMM2_SIZE + 1 + IMM2_SIZE))
+    if (*cc >= OP_CRPOSRANGE && GET2(cc, 1) != GET2(cc, 1 + IMM2_SIZE))
       locals_size += SSIZE_OF(sw);
   }
 
@@ -2152,6 +2151,7 @@ set_private_data_ptrs(compiler_common *common, int *private_data_start, PCRE2_SP
       bracketlen = 1 + LINK_SIZE + IMM2_SIZE;
       break;
 
+    case OP_SKIPZERO:
     case OP_BRAZERO:
     case OP_BRAMINZERO:
     case OP_BRAPOSZERO:
@@ -4600,6 +4600,14 @@ peek_char_back(compiler_common *common, sljit_u32 max, jump_list **backtracks)
 #endif /* SUPPORT_UNICODE */
 }
 
+/* READ_CHAR_NEWLINE is only for searching for a newline (the FIRSTLINE scan
+and the multiline ^ fast-forward), and is never used with backtracks. CRLF is
+handled by those callers and never reaches read_char(). ANY is fully decoded.
+That leaves CR, LF, NUL, and ANYCRLF, whose newline characters are all ASCII,
+so in 8-bit invalid-UTF mode read_char() does not decode: TMP1 holds the raw
+code unit and STR_PTR advances by one code unit, possibly stopping inside a
+multi-byte character. A code unit of 0x80 or more never matches the newline. */
+
 #define READ_CHAR_UPDATE_STR_PTR 0x1
 #define READ_CHAR_UTF8_NEWLINE   0x2
 #define READ_CHAR_NEWLINE        (READ_CHAR_UPDATE_STR_PTR | READ_CHAR_UTF8_NEWLINE)
@@ -4638,6 +4646,13 @@ read_char(compiler_common *common, sljit_u32 min, sljit_u32 max, jump_list **bac
 
     if (common->invalid_utf && !(options & READ_CHAR_VALID_UTF))
     {
+      if ((options & READ_CHAR_UTF8_NEWLINE) && common->nltype != NLTYPE_ANY)
+      {
+        SLJIT_ASSERT(backtracks == NULL);
+        SLJIT_ASSERT(common->nltype != NLTYPE_FIXED || common->newline < 128);
+        return;
+      }
+
       jump = CMP(SLJIT_LESS, TMP1, 0, SLJIT_IMM, 0x80);
 
       if (options & READ_CHAR_UTF8_NEWLINE)
@@ -5404,8 +5419,9 @@ do_utfreadchar_invalid(compiler_common *common)
 static void
 do_utfreadnewline_invalid(compiler_common *common)
 {
-  /* Slow decoding a UTF-8 character, specialized for newlines.
-  TMP1 contains the first byte of the character (>= 0xc0). Return
+  /* Slow decoding a UTF-8 character, specialized for newlines. Only used for
+  NLTYPE_ANY; read_char() handles the other newline types without calling it.
+  TMP1 contains the first byte of the character (>= 0x80). Return
   char value in TMP1. */
   DEFINE_COMPILER;
   struct sljit_label *loop;
@@ -5413,37 +5429,8 @@ do_utfreadnewline_invalid(compiler_common *common)
   struct sljit_label *three_byte_exit;
   struct sljit_jump *jump[5];
 
+  SLJIT_ASSERT(common->nltype == NLTYPE_ANY);
   sljit_emit_op_dst(compiler, SLJIT_FAST_ENTER, RETURN_ADDR, 0);
-
-  if (common->nltype != NLTYPE_ANY)
-  {
-    SLJIT_ASSERT(common->nltype != NLTYPE_FIXED || common->newline < 128);
-
-    /* All newlines are ascii, just skip intermediate octets. */
-    jump[0] = CMP(SLJIT_GREATER_EQUAL, STR_PTR, 0, STR_END, 0);
-    loop = LABEL();
-    if (sljit_emit_mem_update(compiler, MOV_UCHAR | SLJIT_MEM_SUPP | SLJIT_MEM_POST, TMP2,
-                              SLJIT_MEM1(STR_PTR), IN_UCHARS(1)) == SLJIT_SUCCESS)
-    {
-      sljit_emit_mem_update(compiler, MOV_UCHAR | SLJIT_MEM_POST, TMP2, SLJIT_MEM1(STR_PTR),
-                            IN_UCHARS(1));
-    }
-    else
-    {
-      OP1(MOV_UCHAR, TMP2, 0, SLJIT_MEM1(STR_PTR), IN_UCHARS(0));
-      OP2(SLJIT_ADD, STR_PTR, 0, STR_PTR, 0, SLJIT_IMM, IN_UCHARS(1));
-    }
-
-    OP2(SLJIT_AND, TMP2, 0, TMP2, 0, SLJIT_IMM, 0xc0);
-    CMPTO(SLJIT_EQUAL, TMP2, 0, SLJIT_IMM, 0x80, loop);
-    OP2(SLJIT_SUB, STR_PTR, 0, STR_PTR, 0, SLJIT_IMM, IN_UCHARS(1));
-
-    JUMPHERE(jump[0]);
-
-    OP1(SLJIT_MOV, TMP1, 0, SLJIT_IMM, INVALID_UTF_CHAR);
-    OP_SRC(SLJIT_FAST_RETURN, RETURN_ADDR, 0);
-    return;
-  }
 
   jump[0] = CMP(SLJIT_GREATER_EQUAL, STR_PTR, 0, STR_END, 0);
   OP1(MOV_UCHAR, TMP2, 0, SLJIT_MEM1(STR_PTR), IN_UCHARS(0));
@@ -6364,6 +6351,7 @@ scan_prefix(compiler_common *common, PCRE2_SPTR cc, fast_forward_char_data *char
       --stack_ptr;
       cc = cc_stack[stack_ptr];
       chars = chars_stack[stack_ptr];
+      repeat = 1;
 
       if (chars >= chars_end)
         continue;
@@ -11329,7 +11317,7 @@ compile_bracketpos_matchingpath(compiler_common *common, PCRE2_SPTR cc, backtrac
   {
     if (offset != 0)
     {
-      stacksize = 2;
+      stacksize = 3;
       if (common->capture_last_ptr != 0)
         stacksize++;
     }
@@ -11351,25 +11339,27 @@ compile_bracketpos_matchingpath(compiler_common *common, PCRE2_SPTR cc, backtrac
     stack = 0;
     if (offset != 0)
     {
-      stack = 2;
+      stack = 3;
       OP1(SLJIT_MOV, TMP1, 0, SLJIT_MEM1(SLJIT_SP), OVECTOR(offset));
       OP1(SLJIT_MOV, TMP2, 0, SLJIT_MEM1(SLJIT_SP), OVECTOR(offset + 1));
       OP1(SLJIT_MOV, SLJIT_MEM1(STACK_TOP), STACK(0), TMP1, 0);
-      if (common->capture_last_ptr != 0)
-        OP1(SLJIT_MOV, TMP1, 0, SLJIT_MEM1(SLJIT_SP), common->capture_last_ptr);
+      OP1(SLJIT_MOV, TMP1, 0, SLJIT_MEM1(SLJIT_SP), cbraprivptr);
       OP1(SLJIT_MOV, SLJIT_MEM1(STACK_TOP), STACK(1), TMP2, 0);
+      if (common->capture_last_ptr != 0)
+        OP1(SLJIT_MOV, TMP2, 0, SLJIT_MEM1(SLJIT_SP), common->capture_last_ptr);
+      OP1(SLJIT_MOV, SLJIT_MEM1(STACK_TOP), STACK(2), TMP1, 0);
       if (needs_control_head)
-        OP1(SLJIT_MOV, TMP2, 0, SLJIT_MEM1(SLJIT_SP), common->control_head_ptr);
+        OP1(SLJIT_MOV, TMP1, 0, SLJIT_MEM1(SLJIT_SP), common->control_head_ptr);
       if (common->capture_last_ptr != 0)
       {
-        OP1(SLJIT_MOV, SLJIT_MEM1(STACK_TOP), STACK(2), TMP1, 0);
-        stack = 3;
+        OP1(SLJIT_MOV, SLJIT_MEM1(STACK_TOP), STACK(3), TMP2, 0);
+        stack = 4;
       }
     }
     else
     {
       if (needs_control_head)
-        OP1(SLJIT_MOV, TMP2, 0, SLJIT_MEM1(SLJIT_SP), common->control_head_ptr);
+        OP1(SLJIT_MOV, TMP1, 0, SLJIT_MEM1(SLJIT_SP), common->control_head_ptr);
       OP1(SLJIT_MOV, SLJIT_MEM1(STACK_TOP), STACK(0), STR_PTR, 0);
       stack = 1;
     }
@@ -11381,7 +11371,7 @@ compile_bracketpos_matchingpath(compiler_common *common, PCRE2_SPTR cc, backtrac
     if (needs_control_head)
     {
       stack--;
-      OP1(SLJIT_MOV, SLJIT_MEM1(STACK_TOP), STACK(stack), TMP2, 0);
+      OP1(SLJIT_MOV, SLJIT_MEM1(STACK_TOP), STACK(stack), TMP1, 0);
     }
   }
   else
@@ -12583,8 +12573,11 @@ compile_close_matchingpath(compiler_common *common, PCRE2_SPTR cc)
   int offset = GET2(cc, 1);
   BOOL optimized_cbracket = is_optimized_cbracket(common, offset);
 
-  /* Data will be discarded anyway... */
-  if (common->currententry != NULL)
+  /* In a recursion, only groups opened within the called group are closed.
+  They have higher numbers than the called group, which is not closed, nor are
+  the groups that enclose it. Whole pattern recursion (start 0) closes all. */
+  if (common->currententry != NULL && common->currententry->start != 0 &&
+      offset <= (int)GET2(common->start, common->currententry->start + 1 + LINK_SIZE))
     return cc + 1 + IMM2_SIZE;
 
   if (!optimized_cbracket)
@@ -13986,7 +13979,7 @@ static SLJIT_INLINE void
 compile_bracketpos_backtrackingpath(compiler_common *common, struct backtrack_common *current)
 {
   DEFINE_COMPILER;
-  int offset;
+  int offset = 0;
   struct sljit_jump *jump;
   PCRE2_SPTR cc;
 
@@ -14005,14 +13998,18 @@ compile_bracketpos_backtrackingpath(compiler_common *common, struct backtrack_co
       OP1(SLJIT_MOV, TMP2, 0, SLJIT_MEM1(STACK_TOP), STACK(1));
       OP1(SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), OVECTOR(offset), TMP1, 0);
       if (common->capture_last_ptr != 0)
-        OP1(SLJIT_MOV, TMP1, 0, SLJIT_MEM1(STACK_TOP), STACK(2));
+        OP1(SLJIT_MOV, TMP1, 0, SLJIT_MEM1(STACK_TOP), STACK(3));
       OP1(SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), OVECTOR(offset + 1), TMP2, 0);
       if (common->capture_last_ptr != 0)
         OP1(SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), common->capture_last_ptr, TMP1, 0);
     }
 
     set_jumps(current->own_backtracks, LABEL());
+    if (*cc == OP_CBRAPOS || *cc == OP_SCBRAPOS)
+      OP1(SLJIT_MOV, TMP1, 0, SLJIT_MEM1(STACK_TOP), STACK(2));
     free_stack(common, CURRENT_AS(bracketpos_backtrack)->stacksize);
+    if (*cc == OP_CBRAPOS || *cc == OP_SCBRAPOS)
+      OP1(SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), OVECTOR_PRIV(offset >> 1), TMP1, 0);
     return;
   }
 
@@ -15588,6 +15585,11 @@ pcre2_jit_compile(pcre2_code *code, uint32_t options)
   if ((re->overall_options & PCRE2_MATCH_INVALID_UTF) != 0)
     options |= PCRE2_JIT_INVALID_UTF;
 
+  /* Do not compile partial matching modes for patterns compiled with PCRE2_ENDANCHORED. */
+
+  if ((re->overall_options & PCRE2_ENDANCHORED) != 0)
+    options &= ~(PCRE2_JIT_PARTIAL_SOFT | PCRE2_JIT_PARTIAL_HARD);
+
   if ((options & PCRE2_JIT_COMPLETE) != 0 &&
       (functions == NULL || functions->executable_funcs[0] == NULL))
   {
@@ -15627,5 +15629,10 @@ pcre2_jit_compile(pcre2_code *code, uint32_t options)
 
 #include "pcre2_jit_match_inc.h"
 #include "pcre2_jit_misc_inc.h"
+
+/* These #undefs are here to enable unity builds with CMake. */
+
+#undef GETCHARINC_INVALID
+#undef GETCHARBACK_INVALID
 
 /* End of pcre2_jit_compile.c */
