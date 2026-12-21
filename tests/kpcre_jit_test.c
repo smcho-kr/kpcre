@@ -60,7 +60,7 @@ static int test_updated_engine(void)
 	int error, rc = -EINVAL;
 
 	if (pcre2_config(PCRE2_CONFIG_VERSION, version) < 0 ||
-	    strncmp(version, "10.50-DEV ", 10))
+	    strncmp(version, "10.50 ", 6))
 		return -EINVAL;
 	code = pcre2_compile((PCRE2_SPTR)"[", 1, 0, &error, &offset, NULL);
 	if (code || error != PCRE2_ERROR_MISSING_SQUARE_BRACKET) {

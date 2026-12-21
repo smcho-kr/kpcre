@@ -7,10 +7,10 @@ Keywords: Netfilter iptables PCRE REGEX Linux Kernel Module
 The PCRE library is a set of functions that implement regular expression pattern matching using the same syntax and semantics as Perl 5.
 PCRE has its own native API, as well as a set of wrapper functions that correspond to the POSIX regular expression API. 
 
-This port bundles PCRE2 **10.50-DEV** at commit
-`0705b4a358eca084a1e6159efa29cbf6d3aea095` and its SLJIT dependency at
+This port bundles PCRE2 **10.50** at commit
+`0553d50c83f3862d5100518110f83ff7f7fe3e49` and its SLJIT dependency at
 `23d64b71b8f5fa51d774a01459770f7e1b68d371`.
-[PCRE2 source snapshot](https://github.com/PCRE2Project/pcre2/tree/0705b4a358eca084a1e6159efa29cbf6d3aea095)
+[PCRE2 10.50 release](https://github.com/PCRE2Project/pcre2/releases/tag/pcre2-10.50)
 
 The default 8-bit build includes the POSIX wrapper and all packet matching
 modules. `make CODE_WIDTH=16 modules` and `make CODE_WIDTH=32 modules` build

@@ -448,7 +448,10 @@ PCRE (both APIs) for a long time. */
 "any" and "anycrlf" at present). The following macros are used to package up
 testing for newlines. NLBLOCK, PSSTART, and PSEND are defined in the various
 modules to indicate in which datablock the parameters exist, and what the
-start/end of string field names are. */
+start/end of string field names are. Modules that use WAS_NEWLINE also define
+PSCHECK, the start of the UTF-checked part of the string. A newline other than a
+fixed one may be a multi-code-unit character, so WAS_NEWLINE does not look for
+one before PSCHECK. */
 
 #define NLTYPE_FIXED   0 /* Newline is a fixed length string */
 #define NLTYPE_ANY     1 /* Newline is any Unicode line ending */
@@ -467,8 +470,8 @@ start/end of string field names are. */
 
 #define WAS_NEWLINE(p)                                                                           \
   ((NLBLOCK->nltype != NLTYPE_FIXED)                                                             \
-       ? ((p) > NLBLOCK->PSSTART &&                                                              \
-          PRIV(was_newline)((p), NLBLOCK->nltype, NLBLOCK->PSSTART, &(NLBLOCK->nllen), utf))     \
+       ? ((p) > NLBLOCK->PSCHECK &&                                                              \
+          PRIV(was_newline)((p), NLBLOCK->nltype, NLBLOCK->PSCHECK, &(NLBLOCK->nllen), utf))     \
        : ((p) >= NLBLOCK->PSSTART + NLBLOCK->nllen && *(p - NLBLOCK->nllen) == NLBLOCK->nl[0] && \
           (NLBLOCK->nllen == 1 || *(p - NLBLOCK->nllen + 1) == NLBLOCK->nl[1])))
 
@@ -514,6 +517,19 @@ enum {
 /* Values for the flags field in a match data block. */
 
 #define PCRE2_MD_COPIED_SUBJECT 0x01u
+
+/* Mask for identifying the public options that are permitted by pcre2_match(). */
+
+#define PUBLIC_MATCH_OPTIONS                                                               \
+  (PCRE2_ANCHORED | PCRE2_ENDANCHORED | PCRE2_NOTBOL | PCRE2_NOTEOL | PCRE2_NOTEMPTY |     \
+   PCRE2_NOTEMPTY_ATSTART | PCRE2_NO_UTF_CHECK | PCRE2_PARTIAL_HARD | PCRE2_PARTIAL_SOFT | \
+   PCRE2_NO_JIT | PCRE2_COPY_MATCHED_SUBJECT | PCRE2_DISABLE_RECURSELOOP_CHECK)
+
+/* Mask for identifying the public options that are permitted by pcre2_jit_match(). */
+
+#define PUBLIC_JIT_MATCH_OPTIONS                                                                \
+  (PCRE2_NO_UTF_CHECK | PCRE2_NOTBOL | PCRE2_NOTEOL | PCRE2_NOTEMPTY | PCRE2_NOTEMPTY_ATSTART | \
+   PCRE2_PARTIAL_SOFT | PCRE2_PARTIAL_HARD)
 
 /* Magic number to provide a small check against being handed junk. */
 
@@ -2196,7 +2212,7 @@ tables are needed only when compiling the 8-bit library. */
 extern const int PRIV(utf8_table1)[4];
 extern const int PRIV(utf8_table2)[4];
 extern const int PRIV(utf8_table3)[4];
-extern const uint8_t PRIV(utf8_table4)[56];
+extern const uint8_t PRIV(utf8_table4)[64];
 #endif
 
 #define _pcre2_OP_lengths              PCRE2_SUFFIX(_pcre2_OP_lengths_)
