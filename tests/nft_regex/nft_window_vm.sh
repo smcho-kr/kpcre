@@ -15,6 +15,7 @@ insmod /modules/nft_regex_window_test.ko
 rmmod nft_regex_window_test
 if insmod /modules/nft_regex.ko window_packets=0; then exit 1; fi
 if insmod /modules/nft_regex.ko window_packets=9; then exit 1; fi
+if insmod /modules/nft_regex.ko window_bytes=16385; then exit 1; fi
 if insmod /modules/nft_regex.ko max_flows=0; then exit 1; fi
 if insmod /modules/nft_regex.ko idle_seconds=0; then exit 1; fi
 for cycle in 1 2; do
@@ -63,6 +64,26 @@ RULES
         "$NFT" delete table inet window_test
         rmmod nft_regex
     done
+done
+# Nine one-byte payloads: 8 history bytes suffice for the pattern, 7 do not.
+for bytes in 7 8; do
+    insmod /modules/nft_regex.ko window_bytes="$bytes"
+    test "$(cat /sys/module/nft_regex/parameters/window_bytes)" = "$bytes"
+    for family in 4 6; do
+        "$NFT" -f - <<'RULES'
+table inet window_test {
+    chain inspect { type filter hook output priority 0; policy accept;
+        tcp dport 49001 regex "abcdefghi" counter
+    }
+}
+RULES
+        /tests/window_traffic "$family" 49001 letters
+        matches=$(packets)
+        test "$matches" = $((bytes - 7))
+        "$NFT" delete table inet window_test
+        echo "NFT_REGEX_WINDOW_BYTES bytes=$bytes family=$family matches=$matches"
+    done
+    rmmod nft_regex
 done
 rmmod libpcre2_8
 rmmod libc

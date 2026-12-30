@@ -121,6 +121,9 @@ and direction. The module parameter `window_packets` accepts 1–8 and defaults 
 2 (`1+2`, then `2+3`). Set `options xt_ids window_packets=4` in a modprobe
 configuration file to inspect `1+2+3+4`, then `2+3+4+5` after the next module load.
 Already loaded modules require removing their rules and reloading to change N.
+A packet count covers few bytes when a sender uses tiny segments. Set
+`window_bytes` (1–16384, default 0=off) to retain that many preceding stream
+bytes instead, regardless of how they were split; it replaces `window_packets`.
 Existing `-m string --algo pcre` commands retain
 their behavior. The new match requires the 8-bit PCRE library, JIT, conntrack,
 and the `libxt_ids.so` userspace extension, built with `make -C xt_ids userspace`
@@ -165,7 +168,8 @@ Normal builds and DKMS do not replace the system `nft` command or its libraries.
 | nftables `regex "PATTERN"` | TCP window of 1–8 payloads (default 1); UDP per payload | Patched native `nft` |
 
 Set `options nft_regex window_packets=4` in a modprobe configuration file to
-enable a native TCP sliding window after the next module load. Native parameters
+enable a native TCP sliding window after the next module load. `window_bytes`
+selects a byte-based window instead, as in `xt_ids`. Native parameters
 and state are independent from `xt_ids`; UDP remains per-datagram. This is bounded
 inspection and does not provide complete TCP reassembly.
 Inspection errors drop packets independently of the following nftables verdict.

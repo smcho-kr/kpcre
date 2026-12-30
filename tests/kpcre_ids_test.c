@@ -155,7 +155,7 @@ static int __init ids_test_init(void)
 	struct ids_flow *flow;
 	char oversized[513];
 	char pattern[64];
-	const char *letters = "abcdefghi";
+	const char *letters = "abcdefghijklmnopqrstuvwxyz";
 	unsigned int i, n;
 	int error;
 
@@ -304,8 +304,81 @@ static int __init ids_test_init(void)
 		}
 	}
 	clear_rule();
+	ids_free_cpus();
+	window_bytes = IDS_MAX_WINDOW_BYTES + 1;
+	CHECK(ids_alloc_cpus() == -EINVAL);
+	/* Byte windows must not depend on window_packets or on segment count. */
+	for (n = 1; n <= IDS_MAX_WINDOW; n += IDS_MAX_WINDOW - 1) {
+		clear_rule();
+		ids_free_cpus();
+		window_packets = n;
+		window_bytes = 16;
+		CHECK(!ids_alloc_cpus());
+		/* 16 history bytes plus the current byte match; one more does not. */
+		CHECK(!set_rule("abcdefghijklmnopq|bcdefghijklmnopqr"));
+		for (i = 0; i < 20; i++) {
+			u32 seq = 0xfffffff8U + i;
+			int expected = i == 16 || i == 17;
+			CHECK(packet(first, 0, seq, letters + i, 1, 0, true) == expected);
+			CHECK(packet(first, 0, seq, letters + i, 1, 0, true) == expected);
+			CHECK(packet(first, 0, seq + 1, "", 0, 0, false) == 0);
+		}
+		CHECK(!set_rule("abcdefghijklmnopqr"));
+		for (i = 0; i < 26; i++)
+			CHECK(packet(first, 0, 100 + i, letters + i, 1, 0, false) == 0);
+		/* A payload longer than the window is kept whole only for retransmissions. */
+		CHECK(!set_rule("a.*z|klmnopqrstuvwxyz0"));
+		CHECK(packet(first, 0, 100, letters, 26, 0, true) == 1);
+		CHECK(packet(first, 0, 100, letters, 26, 0, false) == 1);
+		CHECK(packet(first, 0, 126, "0", 1, 0, false) == 1);
+		CHECK(packet(first, 0, 126, "0", 1, 0, false) == 1);
+		CHECK(!set_rule("jklmnopqrstuvwxyz0"));
+		CHECK(packet(first, 0, 100, letters, 26, 0, false) == 0);
+		CHECK(packet(first, 0, 126, "0", 1, 0, false) == 0);
+		CHECK(!set_rule("abcd"));
+		CHECK(packet(first, 0, 100, "ab", 2, 0, false) == 0);
+		CHECK(packet(first, 1, 102, "cd", 2, 0, false) == 0);
+		CHECK(packet(second, 0, 102, "cd", 2, 0, false) == 0);
+		CHECK(packet(first, 0, 102, "c", 1, 0, false) == 0);
+		CHECK(packet(first, 0, 103, "d", 1, 2, false) == 1);
+		CHECK(packet(first, 0, 103, "d", 1, 2, false) == 1);
+		CHECK(packet(first, 0, 104, "xyz", 3, 0, false) == 0);
+		/* Changed retransmission, gap, overlap, SYN, RST, and FIN restart. */
+		CHECK(packet(first, 0, 200, "abc", 3, 0, false) == 0);
+		CHECK(packet(first, 0, 200, "abx", 3, 0, false) == 0);
+		CHECK(packet(first, 0, 203, "d", 1, 0, false) == 0);
+		CHECK(packet(first, 0, 300, "abc", 3, 0, false) == 0);
+		CHECK(packet(first, 0, 304, "d", 1, 0, false) == 0);
+		CHECK(packet(first, 0, 400, "abc", 3, 0, false) == 0);
+		CHECK(packet(first, 0, 402, "d", 1, 0, false) == 0);
+		CHECK(packet(first, 0, 500, "abc", 3, 0, false) == 0);
+		CHECK(packet(first, 0, 502, "d", 1, 1, false) == 0);
+		CHECK(packet(first, 0, 600, "abc", 3, 0, false) == 0);
+		CHECK(packet(first, 0, 603, "", 0, 4, false) == 0);
+		CHECK(packet(first, 0, 603, "d", 1, 0, false) == 0);
+		CHECK(packet(first, 0, 700, "abc", 3, 0, false) == 0);
+		CHECK(packet(first, 0, 703, "", 0, 2, false) == 0);
+		CHECK(packet(first, 0, 703, "d", 1, 0, false) == 0);
+		CHECK(!set_rule("abcdef"));
+		CHECK(!concurrent_test(first, second));
+		CHECK(!set_rule("abc"));
+		CHECK(packet(first, 0, 100, "abc", 3, 0, false) == 1);
+		CHECK(packet(first, 0, 103, "xyz", 3, 0, false) == 0);
+		/* The largest window plus a full payload fills the scratch buffer. */
+		clear_rule();
+		ids_free_cpus();
+		window_bytes = IDS_MAX_WINDOW_BYTES;
+		CHECK(!ids_alloc_cpus());
+		snprintf(pattern, sizeof(pattern), "^(?:a{%u}){%u}$", payload_limit,
+			 window_bytes / payload_limit + 1);
+		CHECK(!set_rule(pattern));
+		for (i = 0; i < window_bytes / payload_limit + 4; i++)
+			CHECK(packet(first, 0, 100 + i * payload_limit, oversized, payload_limit,
+				     0, true) == (i >= window_bytes / payload_limit));
+	}
+	clear_rule();
 	CHECK(!atomic_read(&ids_flows));
-	pr_info("kpcre_ids_test: PASS (windows 1-8, sliding eviction, isolation, retransmits, binary/nonlinear skbs, limits, cleanup)\n");
+	pr_info("kpcre_ids_test: PASS (windows 1-8, byte windows, sliding eviction, isolation, retransmits, binary/nonlinear skbs, limits, cleanup)\n");
 	error = 0;
 out:
 	clear_rule();

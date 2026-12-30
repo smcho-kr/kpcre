@@ -35,6 +35,11 @@ N=1 searches only the current payload but retains its bytes and verdict for
 retransmission handling. Existing rule syntax and the userspace/kernel ABI remain
 unchanged; the userspace extension has no new required option.
 
+`window_bytes` (0–16384, default 0) replaces the packet count when nonzero. The
+subject is then the last `window_bytes` stream bytes before the current payload,
+plus that payload. Unlike N, this does not shrink when a sender splits data into
+tiny segments. Gaps, overlaps, and reordering still restart the window.
+
 For a freshly loaded module in the disposable test VM:
 
 ```sh
@@ -215,8 +220,9 @@ Cached-payload allocations use `GFP_ATOMIC`.
 History consists of separately allocated payloads and a bounded array of at most
 seven descriptors per direction. Advancing the window copies descriptor metadata
 and frees the oldest payload; it does not allocate a large contiguous history
-buffer in packet context. The contiguous search buffer is allocated at module
-initialization and sized for N maximum-size payloads.
+buffer in packet context. With `window_bytes`, one buffer per direction, up to
+the larger of the window and the payload, is reallocated for each new payload.
+The contiguous search buffer is allocated at module initialization and sized for the configured history plus one maximum-size payload.
 
 ## Resource bounds and failure policy
 
@@ -225,6 +231,7 @@ Read-only module parameters are set at load time:
 | Parameter | Default | Accepted range | Meaning |
 | --- | --- | --- | --- |
 | `window_packets` | 2 | 1–8 | Maximum adjacent payload-bearing skbs searched together. |
+| `window_bytes` | 0 | 0–16384 | Stream bytes searched before the current payload; nonzero replaces `window_packets`. |
 | `payload_limit` | 16384 | 256–65535 | Maximum bytes in one observed TCP payload. |
 | `max_flows` | 4096 | 1–65536 | Maximum cached rule/connection entries across all rules and namespaces. |
 | `idle_seconds` | 30 | 1–3600 | Idle time since the last payload, across either direction. |
@@ -246,6 +253,11 @@ With `max_flows=4096` and `payload_limit=16384`, the payload-cache ceilings for
 N=2, 4, and 8 are respectively 128, 384, and 896 MiB, before the other costs
 above. These bytes are allocated as traffic arrives, not reserved at load time.
 Reduce `max_flows` when increasing N if the available cache budget is unchanged.
+
+With `window_bytes`, each direction holds one contiguous buffer containing the
+window or the whole last payload, whichever is larger, giving a ceiling of
+`max_flows * 2 * max(window_bytes, payload_limit)`. The per-CPU scratch buffer is
+`window_bytes + payload_limit`.
 
 Each packet search has a PCRE match limit of 10000, a 100000-callout budget,
 and a 64 KiB maximum JIT stack. These bound selected matching operations, not

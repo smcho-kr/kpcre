@@ -14,6 +14,7 @@ for cycle in 1 2 3; do
     rmmod kpcre_ids_test
     if insmod /modules/xt_ids.ko window_packets=0; then exit 1; fi
     if insmod /modules/xt_ids.ko window_packets=9; then exit 1; fi
+    if insmod /modules/xt_ids.ko window_bytes=16385; then exit 1; fi
     for packets in 1 2 3 4 8; do
         if [ "$packets" = 2 ]; then
             insmod /modules/xt_ids.ko
@@ -56,6 +57,21 @@ for cycle in 1 2 3; do
             "$command" -F IDS_TEST
             "$command" -X IDS_TEST
             echo "IDS_WINDOW_${packets}_IPV${family}_PASSED"
+        done
+        rmmod xt_ids
+    done
+    # Nine one-byte payloads: 8 history bytes suffice for the pattern, 7 do not.
+    for bytes in 7 8; do
+        insmod /modules/xt_ids.ko window_bytes="$bytes"
+        test "$(cat /sys/module/xt_ids/parameters/window_bytes)" = "$bytes"
+        for family in 4 6; do
+            if [ "$family" = 4 ]; then command=iptables-legacy; else command=ip6tables-legacy; fi
+            "$command" -A OUTPUT -p tcp --dport 49001 -m ids --regex abcdefghi -j RETURN
+            /tests/ids_traffic "$family" 49001 letters
+            count=$("$command" -L OUTPUT -n -v -x | awk '$3 == "RETURN" {print $1}')
+            test "$count" = $((bytes - 7))
+            "$command" -F OUTPUT
+            echo "IDS_WINDOW_BYTES=$bytes IPV=$family MATCHES=$count"
         done
         rmmod xt_ids
     done

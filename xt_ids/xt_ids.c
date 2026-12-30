@@ -17,10 +17,14 @@
 #define IDS_CALLOUT_BUDGET 100000
 #define IDS_GC_INTERVAL (5 * HZ)
 #define IDS_MAX_WINDOW 8
+#define IDS_MAX_WINDOW_BYTES 16384
 
 static unsigned int window_packets = 2;
 module_param(window_packets, uint, 0444);
 MODULE_PARM_DESC(window_packets, "Maximum adjacent payloads to inspect together (1-8)");
+static unsigned int window_bytes;
+module_param(window_bytes, uint, 0444);
+MODULE_PARM_DESC(window_bytes, "Preceding stream bytes to inspect, replacing window_packets (0-16384, 0=off)");
 
 static unsigned int payload_limit = 16384;
 module_param(payload_limit, uint, 0444);
@@ -40,6 +44,7 @@ struct ids_payload {
 struct ids_direction {
 	struct ids_payload history[IDS_MAX_WINDOW - 1];
 	unsigned int count;
+	unsigned int last_len;
 	u32 seq;
 	bool matched;
 	bool closed;
@@ -74,6 +79,11 @@ struct ids_cpu {
 
 static struct ids_cpu __percpu *ids_cpus;
 static atomic_t ids_flows = ATOMIC_INIT(0);
+
+static unsigned int ids_history_size(void)
+{
+	return window_bytes ?: (window_packets - 1) * payload_limit;
+}
 
 static void ids_clear_direction(struct ids_direction *direction)
 {
@@ -155,7 +165,7 @@ static bool ids_match(const struct sk_buff *skb, struct xt_action_param *par)
 	struct ids_flow *flow = NULL, *candidate;
 	struct ids_direction *direction;
 	struct ids_payload *last;
-	unsigned int offset, length, i, previous = 0;
+	unsigned int offset, length, i, keep, previous = 0;
 	u32 seq;
 	u8 *saved = NULL, *payload;
 	int result = -EINVAL;
@@ -187,7 +197,7 @@ static bool ids_match(const struct sk_buff *skb, struct xt_action_param *par)
 		goto error;
 	}
 	cpu->busy = true;
-	payload = cpu->buffer + (window_packets - 1) * payload_limit;
+	payload = cpu->buffer + ids_history_size();
 	if (skb_copy_bits(skb, offset, payload, length)) {
 		result = -EINVAL;
 		goto release_cpu;
@@ -232,13 +242,16 @@ static bool ids_match(const struct sk_buff *skb, struct xt_action_param *par)
 	direction = &flow->direction[CTINFO2DIR(ctinfo)];
 	last = direction->count ? &direction->history[direction->count - 1] : NULL;
 	/* Retransmitting a blocked boundary match must not evade its earlier verdict. */
-	if (last && direction->seq == seq && last->len == length &&
-	    !memcmp(last->data, payload, length)) {
+	if (last && direction->seq == seq && direction->last_len == length &&
+	    !memcmp(last->data + last->len - length, payload, length)) {
 		result = direction->matched;
 		goto finish;
 	}
-	if (last && !direction->closed && seq == direction->seq + last->len) {
-		if (window_packets > 1) {
+	if (last && !direction->closed && seq == direction->seq + direction->last_len) {
+		if (window_bytes) {
+			previous = min(last->len, window_bytes);
+			memcpy(payload - previous, last->data + last->len - previous, previous);
+		} else if (window_packets > 1) {
 			for (i = 0; i < direction->count; i++)
 				previous += direction->history[i].len;
 			offset = 0;
@@ -252,7 +265,9 @@ static bool ids_match(const struct sk_buff *skb, struct xt_action_param *par)
 		/* shortcut: gaps/overlaps restart here; use full TCP reassembly if required. */
 		ids_clear_direction(direction);
 	}
-	saved = kmemdup(payload, length, GFP_ATOMIC);
+	/* Byte mode keeps one buffer: the window, but never less than this payload. */
+	keep = max(length, min(window_bytes, previous + length));
+	saved = kmemdup(payload + length - keep, keep, GFP_ATOMIC);
 	if (!saved) {
 		result = -ENOMEM;
 		goto discard;
@@ -261,14 +276,15 @@ static bool ids_match(const struct sk_buff *skb, struct xt_action_param *par)
 	if (result < 0)
 		goto discard;
 	/* N=1 retains one payload solely for retransmission verdicts. */
-	if (direction->count == max(1U, window_packets - 1)) {
+	if (direction->count == (window_bytes ? 1 : max(1U, window_packets - 1))) {
 		kfree(direction->history[0].data);
 		direction->count--;
 		memmove(direction->history, direction->history + 1,
 			direction->count * sizeof(direction->history[0]));
 	}
 	direction->history[direction->count].data = saved;
-	direction->history[direction->count++].len = length;
+	direction->history[direction->count++].len = keep;
+	direction->last_len = length;
 	direction->seq = seq;
 	direction->matched = result;
 	saved = NULL;
@@ -383,6 +399,7 @@ static int ids_alloc_cpus(void)
 {
 	int i;
 	if (!window_packets || window_packets > IDS_MAX_WINDOW ||
+	    window_bytes > IDS_MAX_WINDOW_BYTES ||
 	    payload_limit < 256 || payload_limit > 65535 ||
 	    !max_flows || max_flows > 65536 || !idle_seconds || idle_seconds > 3600)
 		return -EINVAL;
@@ -391,7 +408,7 @@ static int ids_alloc_cpus(void)
 		return -ENOMEM;
 	for_each_possible_cpu(i) {
 		struct ids_cpu *cpu = per_cpu_ptr(ids_cpus, i);
-		cpu->buffer = kvmalloc(window_packets * payload_limit, GFP_KERNEL);
+		cpu->buffer = kvmalloc(ids_history_size() + payload_limit, GFP_KERNEL);
 		cpu->data = pcre2_match_data_create(1, NULL);
 		cpu->context = pcre2_match_context_create(NULL);
 		cpu->stack = pcre2_jit_stack_create(16384, 65536, NULL);

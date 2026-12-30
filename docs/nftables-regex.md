@@ -89,6 +89,7 @@ The module accepts read-only load-time parameters:
 | Parameter | Default | Range | Scope |
 | --- | --- | --- | --- |
 | `window_packets` | 1 | 1–8 | Maximum adjacent TCP payloads searched together; UDP remains per-datagram. |
+| `window_bytes` | 0 | 0–16384 | Preceding TCP stream bytes searched with each payload; nonzero replaces `window_packets`. |
 | `max_flows` | 4096 | 1–65536 | Cached expression/connection pairs across all native regex expressions and namespaces. |
 | `idle_seconds` | 30 | 1–3600 | Idle time since the last TCP payload in either direction of a cached connection. |
 
@@ -106,6 +107,12 @@ History is lost on rule replacement/recreation and module reload. Save the modul
 configuration alongside text/JSON rulesets: N is not a Netlink rule attribute.
 Existing native nft command syntax and frontend patches need no changes.
 `xt_ids` has its own independent parameters and still defaults to N=2.
+
+`window_bytes` measures history in bytes instead of payloads, so splitting data
+into tiny segments does not shrink the window. It enables the same connection
+tracking, hook restrictions, and events described below for N>1. Every payload
+searches the whole window again, and the fixed work limit still applies: a large
+window or a signature with many candidate positions can reach it and drop traffic.
 
 For N=4, searches grow as `1`, `1+2`, `1+2+3`, `1+2+3+4`, then slide to
 `2+3+4+5`. Inspection starts immediately, before the window is full. Each
@@ -159,7 +166,8 @@ no candidate consumes current bytes. There is no throughput claim.
 At N>1, payload-cache storage is bounded by approximately
 `max_flows * 2 * (N-1) * 16384`, excluding metadata, conntrack references,
 transient buffers, JIT storage, and per-CPU scratch. With default `max_flows`,
-N=2/4/8 permit roughly 128/384/896 MiB of cached payloads. Memory is allocated
+N=2/4/8 permit roughly 128/384/896 MiB of cached payloads; `window_bytes`
+permits at most 128 MiB. Memory is allocated
 as traffic arrives. Reduce `max_flows` if increasing N under a fixed memory
 budget. Capacity exhaustion drops packets requiring new entries without evicting
 an arbitrary active connection. N=1 allocates no cache entries.

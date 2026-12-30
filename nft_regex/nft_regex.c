@@ -17,6 +17,7 @@
 #include "nft_regex.h"
 
 #define REGEX_MAX_WINDOW 8
+#define REGEX_MAX_WINDOW_BYTES 16384
 #define REGEX_HASH_BITS 6
 #define REGEX_BUCKETS (1U << REGEX_HASH_BITS)
 #define REGEX_GC_INTERVAL (5 * HZ)
@@ -24,6 +25,9 @@
 static unsigned int window_packets = 1;
 module_param(window_packets, uint, 0444);
 MODULE_PARM_DESC(window_packets, "Maximum adjacent TCP payloads (1-8; UDP stays per-packet)");
+static unsigned int window_bytes;
+module_param(window_bytes, uint, 0444);
+MODULE_PARM_DESC(window_bytes, "Preceding TCP stream bytes to inspect, replacing window_packets (0-16384, 0=off)");
 static unsigned int max_flows = 4096;
 module_param(max_flows, uint, 0444);
 MODULE_PARM_DESC(max_flows, "Maximum cached rule/connection pairs across native regex rules");
@@ -39,6 +43,7 @@ struct regex_payload {
 struct regex_direction {
 	struct regex_payload history[REGEX_MAX_WINDOW - 1];
 	unsigned int count;
+	unsigned int last_len;
 	u32 seq;
 	bool matched;
 	bool closed;
@@ -79,6 +84,16 @@ struct regex_cpu {
 static struct regex_cpu __percpu *regex_cpus;
 
 static atomic_t regex_flows = ATOMIC_INIT(0);
+
+static bool regex_windowed(void)
+{
+	return window_bytes || window_packets > 1;
+}
+
+static unsigned int regex_history_size(void)
+{
+	return window_bytes ?: (window_packets - 1) * NFT_REGEX_PAYLOAD_MAX;
+}
 
 /* TCP cache ownership and retransmission policy follow xt_ids/xt_ids.c. */
 static void regex_clear_direction(struct regex_direction *direction)
@@ -129,7 +144,7 @@ static int regex_callout(pcre2_callout_block *block, void *data)
 
 	if (!cpu->budget--)
 		return PCRE2_ERROR_CALLOUT;
-	if (window_packets > 1 && block->callout_number == 254)
+	if (regex_windowed() && block->callout_number == 254)
 		return block->current_position <= cpu->boundary;
 	return 0;
 }
@@ -227,7 +242,7 @@ static int regex_tcp_search(const struct nft_regex *priv, struct regex_cpu *cpu,
 	struct regex_flow *flow = NULL, *candidate;
 	struct regex_direction *direction;
 	struct regex_payload *last;
-	unsigned int i, offset, previous = 0;
+	unsigned int i, offset, keep, previous = 0;
 	u8 *saved = NULL;
 	u32 seq;
 	int result = 0;
@@ -277,13 +292,16 @@ static int regex_tcp_search(const struct nft_regex *priv, struct regex_cpu *cpu,
 	direction = &flow->direction[CTINFO2DIR(ctinfo)];
 	last = direction->count ? &direction->history[direction->count - 1] : NULL;
 	/* Retransmitting a blocked boundary match must not evade its earlier verdict. */
-	if (last && direction->seq == seq && last->len == length &&
-	    !memcmp(last->data, payload, length)) {
+	if (last && direction->seq == seq && direction->last_len == length &&
+	    !memcmp(last->data + last->len - length, payload, length)) {
 		result = direction->matched;
 		goto finish;
 	}
-	if (last && !direction->closed && seq == direction->seq + last->len) {
-		if (window_packets > 1) {
+	if (last && !direction->closed && seq == direction->seq + direction->last_len) {
+		if (window_bytes) {
+			previous = min(last->len, window_bytes);
+			memcpy(payload - previous, last->data + last->len - previous, previous);
+		} else {
 			for (i = 0; i < direction->count; i++)
 				previous += direction->history[i].len;
 			offset = 0;
@@ -297,7 +315,9 @@ static int regex_tcp_search(const struct nft_regex *priv, struct regex_cpu *cpu,
 		/* shortcut: gaps/overlaps restart here; use full TCP reassembly if required. */
 		regex_clear_direction(direction);
 	}
-	saved = kmemdup(payload, length, GFP_ATOMIC);
+	/* Byte mode keeps one buffer: the window, but never less than this payload. */
+	keep = max(length, min(window_bytes, previous + length));
+	saved = kmemdup(payload + length - keep, keep, GFP_ATOMIC);
 	if (!saved) {
 		result = -ENOMEM;
 		goto discard;
@@ -305,14 +325,15 @@ static int regex_tcp_search(const struct nft_regex *priv, struct regex_cpu *cpu,
 	result = regex_search(priv, cpu, payload - previous, previous + length, previous);
 	if (result < 0)
 		goto discard;
-	if (direction->count == window_packets - 1) {
+	if (direction->count == (window_bytes ? 1 : window_packets - 1)) {
 		kfree(direction->history[0].data);
 		direction->count--;
 		memmove(direction->history, direction->history + 1,
 			direction->count * sizeof(direction->history[0]));
 	}
 	direction->history[direction->count].data = saved;
-	direction->history[direction->count++].len = length;
+	direction->history[direction->count++].len = keep;
+	direction->last_len = length;
 	direction->seq = seq;
 	direction->matched = result;
 	saved = NULL;
@@ -340,7 +361,7 @@ static void nft_regex_eval(const struct nft_expr *expr, struct nft_regs *regs,
 	result = regex_payload(pkt, &offset, &length);
 	if (result <= 0)
 		goto verdict;
-	if (!length && !(window_packets > 1 && pkt->tprot == IPPROTO_TCP)) {
+	if (!length && !(regex_windowed() && pkt->tprot == IPPROTO_TCP)) {
 		result = 0;
 		goto verdict;
 	}
@@ -351,10 +372,10 @@ static void nft_regex_eval(const struct nft_expr *expr, struct nft_regs *regs,
 		goto unlock;
 	}
 	cpu->busy = true;
-	payload = cpu->buffer + (window_packets - 1) * NFT_REGEX_PAYLOAD_MAX;
+	payload = cpu->buffer + regex_history_size();
 	result = skb_copy_bits(pkt->skb, offset, payload, length);
 	if (!result) {
-		if (window_packets > 1 && pkt->tprot == IPPROTO_TCP)
+		if (regex_windowed() && pkt->tprot == IPPROTO_TCP)
 			result = regex_tcp_search(priv, cpu, pkt, payload, length);
 		else
 			result = regex_search(priv, cpu, payload, length, 0);
@@ -396,7 +417,7 @@ static int nft_regex_init(const struct nft_ctx *ctx, const struct nft_expr *expr
 	    nla_len(tb[NFTA_REGEX_PATTERN]) - 1)
 		return -EINVAL;
 	priv->window = NULL;
-	if (window_packets > 1 &&
+	if (regex_windowed() &&
 	    (strstr(priv->pattern, "(*ACCEPT") || strstr(priv->pattern, "(?C")))
 		return -EINVAL;
 	context = pcre2_compile_context_create(NULL);
@@ -406,7 +427,7 @@ static int nft_regex_init(const struct nft_ctx *ctx, const struct nft_expr *expr
 	/* Independent validation prevents escaping the boundary-callout wrapper. */
 	priv->code = pcre2_compile((PCRE2_SPTR)priv->pattern, PCRE2_ZERO_TERMINATED,
 		PCRE2_NEVER_UTF | PCRE2_AUTO_CALLOUT, &error, &offset, context);
-	if (priv->code && window_packets > 1) {
+	if (priv->code && regex_windowed()) {
 		pcre2_code_free(priv->code);
 		pcre2_set_parens_nest_limit(context, 33);
 		snprintf(wrapped, sizeof(wrapped), "(?:%s)(?C254)", priv->pattern);
@@ -425,7 +446,7 @@ static int nft_regex_init(const struct nft_ctx *ctx, const struct nft_expr *expr
 		error = -EOPNOTSUPP;
 		goto fail;
 	}
-	if (window_packets == 1)
+	if (!regex_windowed())
 		return 0;
 	priv->window = kzalloc(sizeof(*priv->window), GFP_KERNEL);
 	if (!priv->window) {
@@ -504,7 +525,8 @@ static int regex_alloc_cpus(void)
 	int i;
 
 	/* The shared scratch ownership relies on non-RT bottom-half exclusion. */
-	if (!window_packets || window_packets > REGEX_MAX_WINDOW || !max_flows ||
+	if (!window_packets || window_packets > REGEX_MAX_WINDOW ||
+	    window_bytes > REGEX_MAX_WINDOW_BYTES || !max_flows ||
 	    max_flows > 65536 || !idle_seconds || idle_seconds > 3600)
 		return -EINVAL;
 	if (IS_ENABLED(CONFIG_PREEMPT_RT))
@@ -515,7 +537,7 @@ static int regex_alloc_cpus(void)
 	for_each_possible_cpu(i) {
 		struct regex_cpu *cpu = per_cpu_ptr(regex_cpus, i);
 
-		cpu->buffer = kvmalloc(window_packets * NFT_REGEX_PAYLOAD_MAX, GFP_KERNEL);
+		cpu->buffer = kvmalloc(regex_history_size() + NFT_REGEX_PAYLOAD_MAX, GFP_KERNEL);
 		cpu->data = pcre2_match_data_create(1, NULL);
 		cpu->context = pcre2_match_context_create(NULL);
 		cpu->stack = pcre2_jit_stack_create(65536, 65536, NULL);

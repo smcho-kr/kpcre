@@ -17,8 +17,9 @@ are inspection errors. No encrypted-content decoding is performed.
 ## TCP windows and UDP boundaries
 
 `window_packets` defaults to 1. Values 2–8 retain sequence-adjacent TCP payloads
-for each expression, conntrack connection, and direction. UDP remains
-per-datagram. Native parameters and cached state are independent from `xt_ids`.
+for each expression, conntrack connection, and direction. A nonzero
+`window_bytes` retains that many preceding stream bytes instead of N−1 payloads.
+UDP remains per-datagram. Native parameters and cached state are independent from `xt_ids`.
 
 ACK-only packets preserve history. Exact retransmissions of the last cached
 payload retain its verdict without advancing the window. Gaps, overlaps,

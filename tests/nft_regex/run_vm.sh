@@ -120,6 +120,7 @@ test "$(grep -c '^NATIVE_REGEX_VERDICT cycle=' "$work/serial.log")" = 4
 test "$(grep -c '^NFT_REGEX_TEXT_JSON_ROUNDTRIP cycle=' "$work/serial.log")" = 2
 test "$(grep -c 'nft_regex_test: PASS' "$work/serial.log")" -ge 2
 test "$(grep -c '^NFT_REGEX_WINDOW cycle=' "$work/serial.log")" = 20
+test "$(grep -c '^NFT_REGEX_WINDOW_BYTES bytes=' "$work/serial.log")" = 4
 grep -q 'nft_regex_window_test: PASS' "$work/serial.log"
 if grep -E 'BUG:|WARNING:|UBSAN:|Kernel panic|NFT_REGEX_VM_FAILED' "$work/serial.log"; then exit 1; fi
 {

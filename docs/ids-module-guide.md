@@ -32,6 +32,12 @@ without advancing it. Gaps, overlaps, changed retransmissions, or out-of-order
 arrivals restart inspection at the current payload. Connections and opposite
 directions never share payload history. Idle state expires automatically.
 
+Set `window_bytes` to measure history in bytes instead. Each search then covers
+up to that many stream bytes immediately before the current payload, plus the
+payload itself, however many segments carried them. Any contiguous match of at
+most `window_bytes` + 1 bytes is therefore found even with one-byte segments.
+`window_packets` is ignored while `window_bytes` is nonzero.
+
 N counts payload-bearing skbs observed at the inspection hook. GRO/GSO can
 change these boundaries, so N does not guarantee a particular number of wire
 packets. The module does not perform complete TCP reassembly or decrypt traffic.
@@ -121,6 +127,7 @@ network namespaces using the module:
 | Parameter | Default | Range | Meaning |
 | --- | --- | --- | --- |
 | `window_packets` | 2 | 1–8 | Maximum payloads in a search window. |
+| `window_bytes` | 0 | 0–16384 | Preceding stream bytes to search; nonzero replaces `window_packets`. |
 | `payload_limit` | 16384 | 256–65535 | Maximum bytes in one observed TCP payload. |
 | `max_flows` | 4096 | 1–65536 | Maximum cached rule/connection entries. |
 | `idle_seconds` | 30 | 1–3600 | Idle expiry since the last payload in either direction. |
@@ -147,6 +154,11 @@ are approximately 128, 384, and 896 MiB, plus metadata, conntrack references,
 transient buffers, per-CPU scratch space, and JIT storage. Reduce `max_flows`
 when increasing N if the memory budget is unchanged. Regex execution limits
 remain fixed; increasing N can make a signature hit a limit and drop traffic.
+
+With `window_bytes`, each direction caches at most the larger of `window_bytes`
+and its last payload, so the cache ceiling at defaults stays about 128 MiB. Every
+payload searches the whole window again: choose the longest signature to detect,
+not the maximum, because small segments make a large window expensive.
 
 ## Patterns and example rules
 

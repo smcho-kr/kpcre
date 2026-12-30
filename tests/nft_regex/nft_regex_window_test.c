@@ -139,7 +139,7 @@ static int __init window_test_init(void)
 	bool other_live = false;
 	struct sk_buff *dump = NULL;
 	char pattern[64];
-	const char *letters = "abcdefghi";
+	const char *letters = "abcdefghijklmnopqrstuvwxyz";
 	char *full = NULL;
 	unsigned int n, i;
 	int error;
@@ -275,8 +275,87 @@ static int __init window_test_init(void)
 		max_flows = 4096;
 	}
 	clear_rule();
+	regex_free_cpus();
+	window_bytes = REGEX_MAX_WINDOW_BYTES + 1;
+	CHECK(regex_alloc_cpus() == -EINVAL);
+	/* Byte windows must not depend on window_packets or on segment count. */
+	for (n = 1; n <= REGEX_MAX_WINDOW; n += REGEX_MAX_WINDOW - 1) {
+		clear_rule();
+		regex_free_cpus();
+		window_packets = n;
+		window_bytes = 16;
+		CHECK(!regex_alloc_cpus());
+		CHECK(set_rule("(*ACCEPT)") == -EINVAL);
+		CHECK(set_rule("(?C254)") == -EINVAL);
+		/* 16 history bytes plus the current byte match; one more does not. */
+		CHECK(!set_rule("abcdefghijklmnopq|bcdefghijklmnopqr"));
+		base.ops.hooknum = NF_INET_PRE_ROUTING;
+		CHECK(nft_regex_validate(&validation, expression));
+		for (i = 0; i < 20; i++) {
+			u32 seq = 0xfffffff8U + i;
+			int expected = i == 16 || i == 17 ? NFT_CONTINUE : NFT_BREAK;
+			CHECK(TCP(first, 0, seq, letters + i, 1, 0) == expected);
+			CHECK(TCP(first, 0, seq, letters + i, 1, 0) == expected);
+			CHECK(TCP(first, 0, seq + 1, "", 0, 0) == NFT_BREAK);
+		}
+		CHECK(!set_rule("abcdefghijklmnopqr"));
+		for (i = 0; i < 26; i++)
+			CHECK(TCP(first, 0, 100 + i, letters + i, 1, 0) == NFT_BREAK);
+		/* A payload longer than the window is kept whole only for retransmissions. */
+		CHECK(!set_rule("a.*z|klmnopqrstuvwxyz0"));
+		CHECK(TCP(first, 0, 100, letters, 26, 0) == NFT_CONTINUE);
+		CHECK(TCP(first, 0, 100, letters, 26, 0) == NFT_CONTINUE);
+		CHECK(TCP(first, 0, 126, "0", 1, 0) == NFT_CONTINUE);
+		CHECK(TCP(first, 0, 126, "0", 1, 0) == NFT_CONTINUE);
+		CHECK(!set_rule("jklmnopqrstuvwxyz0"));
+		CHECK(TCP(first, 0, 100, letters, 26, 0) == NFT_BREAK);
+		CHECK(TCP(first, 0, 126, "0", 1, 0) == NFT_BREAK);
+		CHECK(!set_rule("abcd"));
+		CHECK(TCP(NULL, 0, 100, "abcd", 4, 0) == NF_DROP);
+		CHECK(send_packet(NULL, 0, 100, "abcd", 4, 0, true, true) == NFT_CONTINUE);
+		CHECK(send_packet(NULL, 0, 100, "ab", 2, 0, true, true) == NFT_BREAK);
+		CHECK(send_packet(NULL, 0, 102, "cd", 2, 0, true, true) == NFT_BREAK);
+		CHECK(TCP(first, 0, 100, "ab", 2, 0) == NFT_BREAK);
+		CHECK(TCP(first, 1, 102, "cd", 2, 0) == NFT_BREAK);
+		CHECK(TCP(second, 0, 102, "cd", 2, 0) == NFT_BREAK);
+		CHECK(TCP(first, 0, 102, "c", 1, 0) == NFT_BREAK);
+		CHECK(TCP(first, 0, 103, "d", 1, 2) == NFT_CONTINUE);
+		CHECK(TCP(first, 0, 103, "d", 1, 2) == NFT_CONTINUE);
+		CHECK(TCP(first, 0, 104, "xyz", 3, 0) == NFT_BREAK);
+		/* Changed retransmission, gap, overlap, SYN, RST, and FIN restart. */
+		CHECK(TCP(first, 0, 200, "abc", 3, 0) == NFT_BREAK);
+		CHECK(TCP(first, 0, 200, "abx", 3, 0) == NFT_BREAK);
+		CHECK(TCP(first, 0, 203, "d", 1, 0) == NFT_BREAK);
+		CHECK(TCP(first, 0, 300, "abc", 3, 0) == NFT_BREAK);
+		CHECK(TCP(first, 0, 304, "d", 1, 0) == NFT_BREAK);
+		CHECK(TCP(first, 0, 400, "abc", 3, 0) == NFT_BREAK);
+		CHECK(TCP(first, 0, 402, "d", 1, 0) == NFT_BREAK);
+		CHECK(TCP(first, 0, 500, "abc", 3, 0) == NFT_BREAK);
+		CHECK(TCP(first, 0, 502, "d", 1, 1) == NFT_BREAK);
+		CHECK(TCP(first, 0, 600, "abc", 3, 0) == NFT_BREAK);
+		CHECK(TCP(first, 0, 603, "", 0, 4) == NFT_BREAK);
+		CHECK(TCP(first, 0, 603, "d", 1, 0) == NFT_BREAK);
+		CHECK(TCP(first, 0, 700, "abc", 3, 0) == NFT_BREAK);
+		CHECK(TCP(first, 0, 703, "", 0, 2) == NFT_BREAK);
+		CHECK(TCP(first, 0, 703, "d", 1, 0) == NFT_BREAK);
+		CHECK(!set_rule("abc"));
+		CHECK(TCP(first, 0, 100, "abc", 3, 0) == NFT_CONTINUE);
+		CHECK(TCP(first, 0, 103, "xyz", 3, 0) == NFT_BREAK);
+		/* The largest window plus a full payload fills the scratch buffer. */
+		clear_rule();
+		regex_free_cpus();
+		window_bytes = REGEX_MAX_WINDOW_BYTES;
+		CHECK(!regex_alloc_cpus());
+		snprintf(pattern, sizeof(pattern), "^(?:a{%u}){2}$", NFT_REGEX_PAYLOAD_MAX);
+		CHECK(!set_rule(pattern));
+		for (i = 0; i < 4; i++)
+			CHECK(send_packet(first, 0, 100 + i * NFT_REGEX_PAYLOAD_MAX, full,
+				NFT_REGEX_PAYLOAD_MAX, 0, false, false) ==
+			      (i ? NFT_CONTINUE : NFT_BREAK));
+	}
+	clear_rule();
 	CHECK(!atomic_read(&regex_flows));
-	pr_info("nft_regex_window_test: PASS (%d checks, N=1..8)\n", checks);
+	pr_info("nft_regex_window_test: PASS (%d checks, N=1..8, byte windows)\n", checks);
 	error = 0;
 out:
 	if (other_live)
