@@ -89,13 +89,14 @@ cp "/boot/vmlinuz-$kernel" "$work/vmlinuz"
 chmod 644 "$work/vmlinuz"
 (cd "$guest" && find . -print0 | cpio --null -o -H newc) > "$work/initramfs.cpio" 2> "$work/cpio.log"
 
+# kho=off: a Kexec Handover reservation can cap the guest's root tmpfs at about 25 MB.
 set -- "$qemu_root/usr/bin/qemu-system-x86_64" -machine pc -accel tcg,thread=single \
     -cpu max -smp 2 -m 512 -nodefaults -display none -serial stdio -monitor none \
     -nic none -no-reboot \
     -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny \
     -bios "$qemu_root/usr/share/seabios/bios-256k.bin" -L "$qemu_root/usr/share/qemu" \
     -kernel "$work/vmlinuz" -initrd "$work/initramfs.cpio" \
-    -append 'console=ttyS0 rdinit=/init panic=1 oops=panic panic_on_warn=1 loglevel=6 nft_regex.test_vm=1'
+    -append 'console=ttyS0 rdinit=/init panic=1 oops=panic panic_on_warn=1 loglevel=6 kho=off nft_regex.test_vm=1'
 if test "$(id -u)" = 0; then
     set -- setpriv --reuid=65534 --regid=65534 --clear-groups "$@"
 fi
